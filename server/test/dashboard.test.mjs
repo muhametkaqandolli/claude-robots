@@ -568,6 +568,18 @@ test('a new project gets its folder, a git repository and a session with the bri
   assert.deepEqual([opened[0].searchParams.get('folder'), opened[0].searchParams.get('q')], [path.join(dir, 'work', 'bread-shop'), 'Sell bread & rolls?']);
 });
 
+test('the first new project makes the projects folder too', async (t) => {
+  const { dir } = await setup({}, t);
+  const opened = [], work = path.join(dir, 'none/yet').replaceAll('\\', '/');
+  const { server } = createServer({ claudeDir: dir, projectsDir: work, play: () => {}, openInApp: (l) => opened.push(l), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const make = () => fetch(`http://127.0.0.1:${server.address().port}/api/project`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify({ name: 'bakery' }) });
+  assert.equal((await make()).status, 200);
+  assert.ok((await fs.stat(path.join(work, 'bakery'))).isDirectory());
+  assert.equal(opened.length, 1);
+  assert.equal((await make()).status, 409, 'one that is there stays as it is');
+});
+
 test('a task says what its robot does with it right now', () => {
   const t = (num, status = 'todo') => ({ num, status, robot: 'r' }), T = 1_000_000;
   const now = (task, o = {}) => nowOf(task, { session: { state: 'resting' }, started: null, queue: null, robotTasks: [task], now: T, ...o });

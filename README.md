@@ -14,7 +14,7 @@ It also has a page at <http://localhost:4600> with the same robots and your toke
 
 ## Set up
 
-It needs Windows, the Claude app and Node 20 or newer. There is nothing else to install: the server comes with the mod and starts by itself.
+It needs Windows, the Claude app and Node 20 or newer. Steps 1 and 2 also need the `claude` command (Claude Code for the terminal), which the app alone does not bring. There is nothing else to install: the server comes with the mod and starts by itself.
 
 1. `claude plugin marketplace add <this folder>`
 2. `claude plugin install robots@claude-robots`
@@ -107,3 +107,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it.
 - Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin.
+
+## License
+
+[MIT](LICENSE)

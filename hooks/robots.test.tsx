@@ -30,7 +30,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], toasts: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -41,7 +41,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.info', () => ({ value: { platform } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
+  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
   on('http.fetch', (_: any, e: any) => {
     if (!isUp()) throw new Error('refused')
     const reply = (text: string, status = 200) => ({ value: { status, ok: status < 300, headers: {}, text } })
@@ -341,6 +341,17 @@ test('a session closes after a second press, and a refusal keeps its robot', asy
   await ui.unmount()
 })
 
+test('without a projects folder a new session still opens with the folder picker', async ($, on) => {
+  const { clock, sent } = world(on, undefined, undefined, undefined, undefined, v => ({ ...v, folders: [] }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'new' })
+  await ui.select({ key: 'folder', value: 'elsewhere' })
+  expect(sent.decided).toEqual([['new', { folder: '' }]])
+  await ui.unmount()
+})
+
 test('a new session opens in a picked project, or with the folder picker', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
@@ -424,6 +435,25 @@ test('another call of the same tool does not end the wait', async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.advance(3000)
   expect(sent.reports[sent.reports.length - 1].waiting).toEqual(['Bash'])
+})
+
+test('a computer without Node is told so, until the server starts', async ($, on) => {
+  let isUp = false
+  const { clock, sent } = world(on, () => isUp)
+  sent.exitCode = 1
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(30_000)
+  expect(sent.runs.length).toBe(1)
+  expect(await ui.find({ type: 'Text', text: /It needs Node 20 or newer/ })).toBeDefined()
+  sent.exitCode = 0
+  await clock.advance(60_000)
+  expect(sent.runs.length).toBe(2)
+  expect(await ui.find({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
+  isUp = true
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a stopped server is started once a minute, and only when the pane is drawn', async ($, on) => {

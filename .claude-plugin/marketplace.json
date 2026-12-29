@@ -2,6 +2,6 @@
   "name": "claude-robots",
   "owner": { "name": "claude-robots" },
   "plugins": [
-    { "name": "robots", "source": "./", "description": "Your running Claude Code sessions as robots beside the chat, with a task board" }
+    { "name": "robots", "source": "./", "description": "Your running Claude Code sessions as robots beside the chat, with a task board. Windows only" }
   ]
 }

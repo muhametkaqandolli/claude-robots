@@ -22,6 +22,7 @@ const VIEW = {
   limits: { five: { pct: 62.4, resetsAt: '2026-12-29T00:30:00Z', runsOutAt: Date.parse('2026-12-28T23:00:00Z') }, week: { pct: 49, resetsAt: '2027-01-01T20:00:00Z' } },
 }
 const LIMITS = [{ kind: 'five_hour', percentUsed: 12.4, resetsAt: '2026-12-29T00:30:00Z' }]
+let platform = 'windows'
 
 /** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
 function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
@@ -37,6 +38,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('mcp.call', (_: any, e: any) => { sent.closed.push(e); return { value: { content: [{ type: 'text', text: sent.refuse ? 'It is still working.' : 'Archived.' }], isError: sent.refuse } } })
   on('tool.register', () => ({ value: { tool: 'mcp__robots__queue_task' } }))
   on('session.id', () => ({ value: 'me' }))
+  on('session.info', () => ({ value: { platform } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
@@ -52,6 +54,20 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   return { clock, sent }
 }
 const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+test('on another system the pane says it needs Windows, and starts nothing', async ($, on) => {
+  const { clock, sent } = world(on, () => false)
+  for (const system of ['macos', 'linux', 'wsl']) {
+    platform = system
+    await start($)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await clock.advance(9000)
+    expect(await ui.find({ type: 'Text', text: /works on Windows only/ })).toBeDefined()
+    expect(sent.runs.length).toBe(0)
+    await ui.unmount()
+  }
+  platform = 'windows'
+})
 
 test('the pane shows every session, and a press opens that one', async ($, on) => {
   const { clock, sent } = world(on)

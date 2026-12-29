@@ -85,6 +85,7 @@ let startedAt = -Infinity
 let cantStart = false
 let lastAlert: number | null = null
 let asking = false
+let elsewhere = false // not on Windows, where the server can't be started
 let again = false
 const fetching = new Set<string>()
 
@@ -128,6 +129,7 @@ async function startServer($: EngineInterface) {
 
 /** Tells the dashboard about this session and gets everyone's robots back. */
 async function report($: EngineInterface) {
+  if (elsewhere) return
   if (asking) {
     again = true // something changed while the last report was on its way
     return
@@ -283,6 +285,8 @@ const short = (n: number) => (n < 1000 ? String(n) : n < 1_000_000 ? `${(n / 100
 /** The robots pane, at the start of a session. */
 export async function start($: EngineInterface) {
   waits = []
+  elsewhere = ['macos', 'linux', 'wsl'].includes((await $.session.info()).platform ?? '')
+  if (elsewhere) await update($, problemAtom, () => 'The Robots pane works on Windows only for now. The Tasks pane works here too.')
   if ((await read($, loadedAtom)) === null) {
     const now = await $.clock.now()
     await update($, loadedAtom, () => now)

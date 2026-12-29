@@ -412,7 +412,8 @@ test('a reload clears the notice, and a new session opens only in a real local f
   assert.equal((await post('new', { folder: work }, {})).status, 403);
   for (const folder of [`${work}/nope`, `${work}/app/a.txt`, '\\\\server\\share', 'app', null]) assert.equal((await post('new', { folder })).status, 400, String(folder));
   assert.equal((await post('new', { folder: `${work}/app` })).status, 204);
-  assert.deepEqual(opened, [`claude://code/new?folder=${encodeURIComponent(path.join(dir, 'work', 'app'))}`]);
+  assert.equal((await post('new', { folder: '' })).status, 204);
+  assert.deepEqual(opened, [`claude://code/new?folder=${encodeURIComponent(path.join(dir, 'work', 'app'))}`, 'claude://code/new']);
 });
 
 test('a queue goes on only when its task is finished', () => {

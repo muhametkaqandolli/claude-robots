@@ -325,7 +325,7 @@ test('a session closes after a second press, and a refusal keeps its robot', asy
   await ui.unmount()
 })
 
-test('a new session opens in a picked or typed folder', async ($, on) => {
+test('a new session opens in a picked project, or with the folder picker', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -335,13 +335,15 @@ test('a new session opens in a picked or typed folder', async ($, on) => {
   await ui.select({ key: 'folder', value: 'C:/projects/blog' })
   expect(await ui.find({ key: 'folder' })).toBeUndefined()
   await ui.press({ key: 'new' })
-  await ui.input({ key: 'path', text: 'D:/x' })
+  await ui.select({ key: 'folder', value: '' }) // the hint is no choice
+  expect(sent.decided.length).toBe(1)
+  await ui.select({ key: 'folder', value: 'elsewhere' })
   await ui.press({ key: 'new' })
   await ui.input({ key: 'project', text: 'Bread shop' })
   await ui.press({ key: 'p:sudoku' })
   await ui.press({ key: 'give:20' })
   await ui.press({ key: 'in:20' })
-  expect(sent.decided).toEqual([['new', { folder: 'C:/projects/blog' }], ['new', { folder: 'D:/x' }], ['project', { name: 'Bread shop' }], ['new', { folder: 'C:/projects/sudoku' }]])
+  expect(sent.decided).toEqual([['new', { folder: 'C:/projects/blog' }], ['new', { folder: '' }], ['project', { name: 'Bread shop' }], ['new', { folder: 'C:/projects/sudoku' }]])
   await ui.press({ key: 'p:gone' })
   await ui.press({ key: 'give:21' })
   expect(await ui.find({ type: 'Text', text: /^The projects folder has no gone/ })).toBeDefined()

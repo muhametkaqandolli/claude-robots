@@ -23,7 +23,8 @@ const SKILL = path.join(path.dirname(PUBLIC), '..', 'skills', 'review-project', 
 const SCAN_MS = 2000;
 
 // Through Windows, since some browsers, the Claude app's own pane too, don't follow claude:// links.
-const openLink = (link) => spawn('explorer.exe', [link], { stdio: 'ignore' }).on('error', (e) => console.error('Opening the session failed:', e.message));
+// Not explorer.exe: it splits a link at "=" and opens the Documents folder instead.
+const openLink = (link) => spawn('rundll32.exe', ['url.dll,FileProtocolHandler', link], { stdio: 'ignore' }).on('error', (e) => console.error('Opening the session failed:', e.message));
 
 /** The body of a small JSON request; null when it isn't one. */
 async function json(req) {
@@ -74,7 +75,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
   const mods = path.join(claudeDir, 'mods').replaceAll('\\', '/');
   /** The open tasks. One given to a robot of another project counts as given to nobody. */
   const tasksFor = async (sessions) => (await crew.tasks()).map((t) => { const s = sessions.find((x) => x.key === t.robot); return s && !fits(t, s) ? { ...t, robot: null } : t; });
-  const newSession = (folder, text) => openInApp(`claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
+  const newSession = (folder, text) => openInApp(!folder ? 'claude://code/new' : `claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
   let today = { at: 0 }, lastAsked = Date.now();
   const server = http.createServer(async (req, res) => {
     const send = (code, type, body) => {
@@ -160,6 +161,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
       if (req.method === 'POST' && url.pathname === '/api/new') {
         if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const folder = (await json(req))?.folder;
+        if (folder === '') { newSession(); return send(204, 'text/plain'); } // the app's own folder picker
         // only a folder on this computer's own drives
         const there = typeof folder === 'string' && /^[a-z]:[\\/]/i.test(folder) && await fs.stat(folder).then((s) => s.isDirectory(), () => false);
         if (!there) return send(400, 'text/plain', 'No such folder. Give its full path, like C:/work/app');

@@ -25,6 +25,7 @@ const showAllAtom = atom({ plugin: 'robots', key: 'showAll' } as const, false)
 const startingAtom = atom({ plugin: 'robots', key: 'starting' } as const, null)
 const openAtom = atom({ plugin: 'robots', key: 'open' } as const, [])
 const loadedAtom = atom({ plugin: 'robots', key: 'loadedAt' } as const, null)
+const ELSEWHERE = 'elsewhere' // the pick that leaves the folder to the app's own picker
 const openingAtom = atom({ plugin: 'robots', key: 'opening' } as const, false)
 const reviewingAtom = atom({ plugin: 'robots', key: 'reviewing' } as const, null)
 const removingAtom = atom({ plugin: 'robots', key: 'removing' } as const, null)
@@ -598,12 +599,11 @@ export const register: Register = on => {
         })}
         <Box flexDirection="column">
           <Button key="new" onPress={() => void update($, openingAtom, is => !is)}>{opening ? 'No new session' : 'New session'}</Button>
-          {opening && Select && view.folders.length > 0 && <Select key="folder" label="In" options={view.folders.map(f => ({ value: f, label: f.split('/').pop() ?? f }))} onSelect={startIn} />}
+          {opening && Select && view.folders.length > 0 && <Select key="folder" label="In" value="" options={[{ value: '', label: 'Pick a project…' }, ...view.folders.map(f => ({ value: f, label: f.split('/').pop() ?? f })), { value: ELSEWHERE, label: 'Another folder…' }]} onSelect={f => { if (f) startIn(f === ELSEWHERE ? '' : f) }} />}
           {opening && Input && <Input key="project" placeholder="Or a new project: its name" submitLabel="make" onSubmit={name => void (async () => {
             await update($, openingAtom, () => false)
             await decide($, 'project', { name })
           })()} />}
-          {opening && Input && <Input key="path" placeholder="Or a full path, like C:/work/app" submitLabel="open" onSubmit={startIn} />}
         </Box>
         {projects.length > 0 && (
           <Box flexDirection="column" gap={0.3}>

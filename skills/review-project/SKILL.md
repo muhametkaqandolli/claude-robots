@@ -13,7 +13,7 @@ This only looks. Change no file, branch, setting or data, install nothing, and c
 ## 1. Know the project
 
 - Read its CLAUDE.md and README, then its structure and the last 20 commits.
-- Read its whole board with `mcp__robots__board` and `project` set to this project (its folder's name; `mods` for ~/.claude/mods). What is on it, done tasks included, is not suggested again.
+- Read its whole board with `mcp__robots__board` and `project` set to this project (its folder's name; `mods` for ~/.claude/mods), then once more with `status` `done` for the titles of all done tasks. What is on it, done tasks included, is not suggested again.
 
 ## 2. Look from each angle
 

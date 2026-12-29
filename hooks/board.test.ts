@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, diffEffects, findTask, homeProject, lane, nextUp, parseBoard, parseQuick, pickProject, projects, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, parseBoard, parseQuick, pickProject, projects, serialize, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -87,6 +87,20 @@ test('each task belongs to a project: general unless it says, and the pane falls
   expect(updateTask(after, 'odd', { project: 'web-shop' }, '2026-11-29').filter(t => t.project === 'web-shop').length).toBe(3)
   expect(describeProjects(after, 'todo', 'web-shop').split('\n')).toEqual(['# web-shop', '', 'To do (2)', '- #2 FEAT About page', '- #4 FEAT Footer'])
   expect(describeProjects(after, 'todo').split('\n\n').filter(s => s.startsWith('# '))).toEqual(['# general', '# web-shop'])
+})
+
+test('the board text has open tasks in full, and done ones by title: the last five, or all when asked', () => {
+  const done = Array.from({ length: 7 }, (_, i) => ({ id: `d${i + 1}`, num: i + 1, title: `Done ${i + 1}`, note: 'A long story', status: 'done', rank: 1000, done_on: `2026-10-0${i + 1}` }))
+  const tasks = parseBoard(JSON.stringify([...done, { id: 'open', num: 8, title: 'Open', note: 'Why it matters' }]))
+  const text = describe(tasks)
+  expect(text).toContain('- #8 FEAT Open\n    Why it matters')
+  expect(text).not.toContain('A long story')
+  expect(text.split('\n').slice(-7)).toEqual(['Done (7)', ...[7, 6, 5, 4, 3].map(n => `- #${n} FEAT Done ${n} done 2026-10-0${n}`), '2 older ones: ask for status "done". The note of a task: ask for its id.'])
+  const all = describe(tasks, 'done').split('\n')
+  expect(all).toHaveLength(8) // the heading and all seven
+  expect(all[7]).toBe('- #1 FEAT Done 1 done 2026-10-01')
+  expect(describe(tasks.slice(3))).not.toContain('older')
+  expect(describeTask(tasks[0]!)).toBe('# general\n\n- #1 FEAT Done 1 done 2026-10-01\n    A long story')
 })
 
 test('a task keeps its priority and impact, and only known ones', () => {

@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
 import {
-  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects,
+  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
   diffEffects, findTask, fmtDay, homeProject, inProject, labels, lane, nextUp, parseBoard, parseQuick, pickProject,
   projects, serialize, updateTask,
 } from './board'
@@ -61,12 +61,13 @@ const rules = (home: string | null) => ({
 const TOOLS = [
   {
     name: 'board',
-    description: 'Reads the task board, project by project (each folder in the projects folder that has tasks): To do, Doing, Waiting and Done, each task with its number (#12). Numbers are unique across projects. Read it before suggesting what to work on next.',
+    description: 'Reads the task board, project by project (each folder in the projects folder that has tasks): To do, Doing, Waiting and Done, each task with its number (#12). Numbers are unique across projects. Done tasks come without their notes, and only the last few of each project unless you ask for status "done"; with id you get one task and its note. Read it before suggesting what to work on next.',
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'string', description: 'Only this project, e.g. web-shop; every project when left out' },
         status: { type: 'string', enum: [...STATUSES], description: 'Only this lane' },
+        id: { type: 'string', description: 'Only this task, by its number, with its note, e.g. 12' },
       },
     },
     isDeferred: false,
@@ -308,6 +309,11 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'mcp__robots__board' }, async ($, e) => {
     const tasks = await readFile($)
+    const id = str(e.id)
+    if (id !== undefined) {
+      const task = findTask(tasks, id)
+      return { result: task ? describeTask(task) : `No task ${id} on the board.` }
+    }
     const project = asProject(e.project)
     if (str(e.project) !== undefined && !(project && projects(tasks).includes(project))) {
       return { result: `No project ${str(e.project)} on the board. Projects: ${projects(tasks).join(', ')}.` }

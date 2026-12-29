@@ -225,11 +225,22 @@ export function bar(pct: number, width: number): { filled: string; empty: string
 /** "high priority, low impact", or nothing for a task without labels. */
 export const labels = (t: BoardTask) => [t.priority && `${t.priority} priority`, t.impact && `${t.impact} impact`].filter(Boolean).join(', ')
 
+const line = (t: BoardTask) => `- #${t.num} ${KIND_TAG[t.kind]} ${t.title}${labels(t) ? ` [${labels(t)}]` : ''}${t.ref ? ` (${t.ref})` : ''}${t.done_on ? ` done ${t.done_on}` : ''}`
+const full = (t: BoardTask) => line(t) + (t.note ? `\n    ${t.note}` : '')
+
+/** One task with its note, for the model. */
+export const describeTask = (t: BoardTask) => `# ${t.project}\n\n${full(t)}`
+
+/** Done tasks named without being asked for. */
+const DONE_NAMED = 5
+
+/** Open tasks in full. Done ones pile up, so they come without their notes, and only the last few unless asked for. */
 export function describe(tasks: readonly BoardTask[], status?: BoardStatus): string {
   const lanes = status ? [status] : STATUSES
   return lanes.map(s => {
     const list = lane(tasks, s)
-    const rows = list.map(t => `- #${t.num} ${KIND_TAG[t.kind]} ${t.title}${labels(t) ? ` [${labels(t)}]` : ''}${t.ref ? ` (${t.ref})` : ''}${t.done_on ? ` done ${t.done_on}` : ''}${t.note ? `\n    ${t.note}` : ''}`)
+    const rows = s === 'done' ? (status ? list : list.slice(0, DONE_NAMED)).map(line) : list.map(full)
+    if (rows.length < list.length) rows.push(`${list.length - rows.length} older ones: ask for status "done". The note of a task: ask for its id.`)
     return `${STATUS_NAME[s]} (${list.length})${rows.length ? '\n' + rows.join('\n') : ''}`
   }).join('\n\n')
 }

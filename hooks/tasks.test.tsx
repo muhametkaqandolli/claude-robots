@@ -137,6 +137,13 @@ test('a session in a new project folder shows that project and files new tasks u
   expect(board().find(t => t.id === 'oven-bug')?.project).toBe('bakery')
   expect(await ui.find({ key: 't:hint-button' })).toBeDefined()
 
+  const num = board().find(t => t.id === 'oven-bug')?.num
+  await $.tool.call({ tool: 'mcp__robots__task_update', id: String(num), status: 'done', note: 'The fuse was loose' })
+  const asked = async (more: object) => JSON.stringify(await $.tool.call({ tool: 'mcp__robots__board', ...more } as any))
+  expect(await asked({ project: 'bakery' })).not.toContain('The fuse was loose')
+  expect(await asked({ id: `#${num}` })).toContain('The fuse was loose')
+  expect(await asked({ id: '999' })).toContain('No task 999')
+
   await ui.input({ key: 'add:0', text: 'Daily puzzle' })
   expect(board().find(t => t.id === 'daily-puzzle')?.project).toBe('sudoku')
   await ui.unmount()

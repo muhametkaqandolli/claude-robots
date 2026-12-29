@@ -130,7 +130,7 @@ const BEGIN_MS = 10_000; // from the prompt to the first sign of work
 
 /** The task a robot is on, { num, at, got, said }, or null. `robotTasks`: all open tasks of that robot. */
 export function onTask({ started, queue, robotTasks }) {
-  if (queue?.current != null) return { num: queue.current, at: queue.sentAt, got: queue.sentAt };
+  if (queue?.current != null) return { num: queue.current, at: queue.sentAt, got: queue.sentAt, said: queue.how ? { outcome: queue.how, note: queue.note } : undefined };
   if (started && robotTasks.some((t) => t.num === started.num)) return started;
   const doing = robotTasks.filter((t) => t.status === 'doing');
   return doing.length === 1 ? { num: doing[0].num, at: 0, got: 1 } : null; // started by hand: the only one in progress

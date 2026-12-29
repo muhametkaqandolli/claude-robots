@@ -1,0 +1,246 @@
+// The page, its answers and one action (open a session in the Claude app), for this computer only.
+//   node server.mjs [--open] [--port 4600] [--idle-exit 10]
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Logs } from './lib/logs.mjs';
+import { stats } from './lib/stats.mjs';
+import { liveSessions } from './lib/live.mjs';
+import { Alerts } from './lib/alerts.mjs';
+import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './lib/crew.mjs';
+import { readPlace } from './lib/place.mjs';
+import { Prs } from './lib/prs.mjs';
+import { finish, newQueue, outcome, queuePrompt, step, waitingIn } from './lib/queue.mjs';
+import { Plugins } from './lib/reload.mjs';
+import { Reports } from './lib/reports.mjs';
+import { robotFile, STATES } from './public/robot.js';
+
+const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['robot.js', 'text/javascript'], '/robot.css': ['robot.css', 'text/css'], '/style.css': ['style.css', 'text/css'] };
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const SKILL = path.join(path.dirname(PUBLIC), '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
+const SCAN_MS = 2000;
+
+// Through Windows, since some browsers, the Claude app's own pane too, don't follow claude:// links.
+const openLink = (link) => spawn('explorer.exe', [link], { stdio: 'ignore' }).on('error', (e) => console.error('Opening the session failed:', e.message));
+
+/** The body of a small JSON request; null when it isn't one. */
+async function json(req) {
+  let text = '';
+  for await (const part of req) if ((text += part).length > 8192) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+// One short Windows sound, played here so that it is heard once and not once per session.
+const SOUNDS = { needs: 'Windows Notify System Generic', failed: 'Windows Notify System Generic', limit: 'Windows Notify System Generic', done: 'Windows Notify Calendar' };
+const playSound = (kind) => spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${SOUNDS[kind]}.wav").PlaySync()`], { stdio: 'ignore', windowsHide: true }).on('error', (e) => console.error('The sound failed:', e.message));
+
+export function createServer({ claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
+  const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir });
+  const reports = new Reports(), alerts = new Alerts();
+  const crew = new Crew({ file: crewFile, board });
+  const plugins = new Plugins(claudeDir);
+  const settings = { sound: false };
+  const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { Object.assign(settings, JSON.parse(t)); settings.sound = settings.sound === true; }).catch(() => {}) // none yet: quiet
+    .then(() => crew.load());
+  const running = () => liveSessions({ sessionsDir: path.join(claudeDir, 'sessions'), projectsDir, logs, reports, prs, crew, plugins });
+  /** Where a new session most likely goes: the projects folder, the ones in it, and ~/.claude/mods. */
+  const folders = async () => { try { return [projectsDir, ...(await fs.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => `${projectsDir}/${d.name}`), ...await fs.stat(mods).then(() => [mods], () => [])]; } catch { return []; } };
+  /** The sessions and tasks as the pane shows them, each robot with its queue. */
+  const state = async () => {
+    const sessions = await running(), tasks = await tasksFor(sessions);
+    const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, note: q.note } : null; };
+    return { sessions: sessions.map((s) => ({ ...s, queue: view(s.key) })),
+      tasks: tasks.map((t) => {
+        const started = crew.started(t.robot), now = nowOf(t, { session: sessions.find((s) => s.key === t.robot), started, queue: crew.queues.get(t.robot), robotTasks: tasks.filter((x) => x.robot === t.robot) });
+        return { ...t, now, why: ['asks', 'waiting', 'finished'].includes(now) && started?.num === t.num ? started.said?.note ?? null : null };
+      }) };
+  };
+  /** Moves every queue on; returns the new alerts. */
+  const runQueues = async (sessions) => {
+    if (!crew.queues.size) return [];
+    const tasks = await tasksFor(sessions), fresh = [], before = JSON.stringify([...crew.queues]);
+    for (const [key, q] of crew.queues) {
+      const session = sessions.find((s) => s.key === key), name = session?.name || session?.project || crew.name(key) || 'A robot';
+      const did = step(q, { session, tasks: tasks.filter((t) => t.robot === key), limits: reports.limits(), listens: !!session && reports.waiting(session.id) !== null, now: Date.now() });
+      if (did?.send) crew.send(session.id, queuePrompt(did.send));
+      if (did?.stuck) fresh.push(alerts.say('needs', session.id, `${name}: ${did.stuck}`));
+      if (did?.end) { crew.queues.delete(key); fresh.push(alerts.say('done', session?.id ?? null, `${name}: the queue ended, ${did.end}`)); }
+    }
+    if (JSON.stringify([...crew.queues]) !== before) await crew.save();
+    return fresh;
+  };
+  const mods = path.join(claudeDir, 'mods').replaceAll('\\', '/');
+  /** The open tasks. One given to a robot of another project counts as given to nobody. */
+  const tasksFor = async (sessions) => (await crew.tasks()).map((t) => { const s = sessions.find((x) => x.key === t.robot); return s && !fits(t, s) ? { ...t, robot: null } : t; });
+  const newSession = (folder, text) => openInApp(`claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
+  let today = { at: 0 }, lastAsked = Date.now();
+  const server = http.createServer(async (req, res) => {
+    const send = (code, type, body) => {
+      res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'" });
+      res.end(body);
+    };
+    try {
+      await loaded;
+      // by name too, so that a website can't reach it through its own domain
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || '')) return send(403, 'text/plain', 'Only on this computer.');
+      lastAsked = Date.now();
+      const url = new URL(req.url, 'http://localhost');
+      const live = async () => ({ ready: logs.ready, ...(await state()), limits: reports.limits() });
+      // A website can't send this header here: the browser would first ask with OPTIONS, which is refused below.
+      const fromMod = req.headers['x-robots-mod'] === '1' && !req.headers.origin;
+      if (req.method === 'POST' && url.pathname === '/api/report') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const said = await json(req);
+        if (!reports.take(said)) return send(400, 'text/plain', 'Not a report.');
+        if (Date.now() - today.at > 10_000) today = { at: Date.now(), output: stats(logs, { days: 1 }).totals.today.output };
+        const prompt = crew.collect(said.session), key = prompt && (await running()).find((s) => s.id === said.session)?.key;
+        if (key) await crew.took(key); // before the answer is made, which shows it
+        return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt }));
+      }
+      if (req.method === 'POST' && ['/api/name', '/api/assign', '/api/start'].includes(url.pathname)) {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const { robot: key, name, task: num } = (await json(req)) ?? {};
+        const sessions = await running(), robot = sessions.find((s) => s.key === key), task = (await tasksFor(sessions)).find((t) => t.num === num);
+        if (url.pathname === '/api/name') {
+          if (!robot || typeof name !== 'string') return send(400, 'text/plain', 'Needs a robot and a name.');
+          await crew.rename(robot, name);
+        } else if (url.pathname === '/api/assign') {
+          if (!task || (key !== null && !robot)) return send(400, 'text/plain', 'Needs an open task and a robot, or null to take it back.');
+          if (robot && !fits(task, robot)) return send(409, 'text/plain', `#${num} belongs to ${task.project}. Give it to a session that runs in that folder.`);
+          await crew.assign(num, key);
+        } else {
+          const to = task && sessions.find((s) => s.key === task.robot);
+          if (!to || to.asleep || reports.waiting(to.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
+          const goesOn = task.status === 'doing' || (crew.started(to.key)?.num === num && crew.started(to.key).got);
+          await crew.start(to.key, num);
+          crew.send(to.id, (goesOn ? goOnPrompt : taskPrompt)(task)); // the words come from the board, never from the caller
+        }
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/review') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const { robot: key, angle } = (await json(req)) ?? {}, robot = (await running()).find((s) => s.key === key);
+        if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
+        if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
+        if (robot.state === 'working' || robot.state === 'needs' || crew.queues.has(key)) return send(409, 'text/plain', 'It is busy. Try again when it is done.');
+        crew.send(robot.id, reviewPrompt(angle, robot.project, SKILL));
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/queue') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const { robot: key, action } = (await json(req)) ?? {}, q = crew.queues.get(key);
+        if (action === 'run') {
+          const sessions = await running(), robot = sessions.find((s) => s.key === key);
+          if (!robot || robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
+          if (!waitingIn(newQueue(), (await tasksFor(sessions)).filter((t) => t.robot === key)).length) return send(409, 'text/plain', 'This robot has no to-dos to work on.');
+          if (!q) crew.queues.set(key, newQueue());
+        } else if (action === 'stop') crew.queues.delete(key);
+        else if (action === 'skip') { if (q && q.current !== null) finish(q); }
+        else return send(400, 'text/plain', 'action must be run, skip or stop');
+        await crew.save();
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/outcome') { // the session's own word, through its mod's tool
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = (await json(req)) ?? {}; // `finished`: from a session that has not reloaded the mod yet
+        if (!OUTCOMES.includes(how) || (note != null && typeof note !== 'string')) return send(400, 'text/plain', `outcome must be one of ${OUTCOMES.join(', ')}`);
+        const sessions = await running(), s = sessions.find((x) => x.id === session), why = note?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+        if (s && outcome(crew.queues.get(s.key), { finished: how === 'finished', note: why })) {
+          await crew.save();
+          return send(200, 'text/plain', 'Noted. End your turn now; the queue does the rest.');
+        }
+        const its = s && onTask({ started: crew.started(s.key), queue: null, robotTasks: (await tasksFor(sessions)).filter((t) => t.robot === s.key) });
+        if (!its) return send(409, 'text/plain', 'No task of the Robots pane runs in this session. Nothing to report.');
+        await crew.say(s.key, its.num, how, why);
+        return send(200, 'text/plain', `Noted: the Robots pane shows it on task #${its.num}. End your turn now.`);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/new') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const folder = (await json(req))?.folder;
+        // only a folder on this computer's own drives
+        const there = typeof folder === 'string' && /^[a-z]:[\\/]/i.test(folder) && await fs.stat(folder).then((s) => s.isDirectory(), () => false);
+        if (!there) return send(400, 'text/plain', 'No such folder. Give its full path, like C:/work/app');
+        newSession(folder);
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/project') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const { name, brief } = (await json(req)) ?? {};
+        const clean = typeof name === 'string' ? name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
+        if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean) || (brief != null && typeof brief !== 'string')) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
+        const folder = `${projectsDir}/${clean}`;
+        try { await fs.mkdir(folder); } catch (e) { if (e.code === 'EEXIST') return send(409, 'text/plain', `${folder} is there already. Pick it under New session.`); throw e; }
+        await new Promise((done) => execFile('git', ['init', '-q', '-b', 'main', folder], { windowsHide: true }, (e) => { if (e) console.error('git init failed:', e.message); done(); })); // the folder works without it too
+        newSession(folder, brief?.trim().slice(0, 4000));
+        return send(200, 'text/plain', folder);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/sound') {
+        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
+        const on = (await json(req))?.on;
+        if (typeof on !== 'boolean') return send(400, 'text/plain', 'on must be true or false');
+        settings.sound = on;
+        await fs.mkdir(path.dirname(settingsFile), { recursive: true });
+        await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2) + '\n');
+        if (on) play('done'); // so you hear what you chose
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/open') {
+        if (!fromMod && req.headers.origin !== `http://${req.headers.host}`) return send(403, 'text/plain', 'Only from the dashboard itself.');
+        const s = (await running()).find((x) => x.id === url.searchParams.get('id')); // never a link the caller made up
+        if (!s?.link) return send(404, 'text/plain', 'This session is not open in the Claude app.');
+        openInApp(s.link);
+        return send(204, 'text/plain');
+      }
+      if (req.method !== 'GET') return send(405, 'text/plain', 'Not possible.');
+      if (url.pathname === '/api/live') return send(200, 'application/json', JSON.stringify(await live()));
+      if (url.pathname === '/api/stats') {
+        const days = Number(url.searchParams.get('days') ?? 30);
+        if (!Number.isInteger(days) || days < 0 || days > 3650) return send(400, 'text/plain', 'days must be 0 to 3650');
+        return send(200, 'application/json', JSON.stringify(stats(logs, { days })));
+      }
+      if (url.pathname === '/robot.svg') {
+        const state = url.searchParams.get('state');
+        if (!STATES.includes(state)) return send(400, 'text/plain', `state must be one of ${STATES.join(', ')}`);
+        return send(200, 'image/svg+xml', robotFile(state, url.searchParams.get('project') || '', await fs.readFile(path.join(PUBLIC, 'robot.css'), 'utf8')));
+      }
+      const page = PAGE[url.pathname];
+      if (!page) return send(404, 'text/plain', 'Not found');
+      return send(200, page[1], await fs.readFile(path.join(PUBLIC, page[0])));
+    } catch (e) {
+      console.error(e);
+      if (!res.headersSent) send(500, 'text/plain', 'Something went wrong. See the terminal.');
+    }
+  });
+  let timer;
+  const watch = async () => {
+    const sessions = await running();
+    await crew.tasks();
+    await crew.pick(logs.picked, sessions);
+    await crew.goesOn(sessions);
+    alerts.watchReload(sessions, Math.max(0, ...(await plugins.changed()).values())); // a message, never a sound
+    const fresh = [...await runQueues(sessions), ...alerts.watch(sessions), ...alerts.watchLimits(reports.limits())];
+    if (settings.sound && fresh.length) play((fresh.find((a) => a.kind !== 'done') ?? fresh[0]).kind);
+  };
+  const loop = async () => { try { await loaded; await logs.scan(); await watch(); } catch (e) { console.error('Reading the logs failed:', e.message); } if (server.listening) timer = setTimeout(loop, SCAN_MS); }; // closed meanwhile: it ends
+  server.on('listening', loop);
+  server.on('close', () => clearTimeout(timer));
+  return { server, logs, idleFor: () => Date.now() - lastAsked };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
+  const url = `http://localhost:${port}`;
+  const open = () => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [url], { stdio: 'ignore' }); };
+  const { server, idleFor } = createServer(readPlace());
+  server.on('error', (e) => {
+    if (e.code !== 'EADDRINUSE') throw e;
+    console.log(`Something already runs on port ${port}, probably this dashboard: ${url}`);
+    open();
+  });
+  server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(); });
+  const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0;
+  if (minutes > 0) setInterval(() => { if (idleFor() > minutes * 60_000) process.exit(0); }, 30_000).unref(); // unref: one that found the port taken ends at once; for a server the mod started: nobody looks any more
+}

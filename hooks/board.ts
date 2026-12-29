@@ -1,0 +1,241 @@
+import type { BoardEffect, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
+
+export const STATUSES: readonly BoardStatus[] = ['todo', 'doing', 'waiting', 'done']
+export const KINDS: readonly BoardKind[] = ['feature', 'fix', 'question', 'setup']
+
+export const LEVELS: readonly BoardLevel[] = ['high', 'medium', 'low']
+
+export const STATUS_NAME: Record<BoardStatus, string> = {
+  todo: 'To do',
+  doing: 'Doing',
+  waiting: 'Waiting',
+  done: 'Done',
+}
+export const KIND_TAG: Record<BoardKind, string> = {
+  feature: 'FEAT',
+  fix: 'FIX',
+  question: 'ASK',
+  setup: 'SETUP',
+}
+
+/** The project of a task that names none. */
+export const DEFAULT_PROJECT = 'general'
+
+/** A project name as the board keeps it ("web-shop"), or undefined for one it cannot. */
+export function asProject(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const name = v.trim().toLowerCase()
+  return /^[a-z0-9][a-z0-9._-]*$/.test(name) ? name : undefined
+}
+
+/**
+ * The project a session works on: the folder in the projects folder it started in, a worktree inside
+ * one included, or "mods" for ~/.claude/mods; undefined for the projects folder itself or anywhere else.
+ */
+export function homeProject(root: string, projectsDir: string): string | undefined {
+  const at = root.replace(/\\/g, '/')
+  if (/\/\.claude\/mods(\/|$)/i.test(at)) return 'mods'
+  const dir = `${projectsDir}/`
+  return at.toLowerCase().startsWith(dir.toLowerCase()) ? asProject(at.slice(dir.length).split('/')[0]) : undefined
+}
+
+/** The projects on the board, by name, with the session's own even before its first task. */
+export const projects = (tasks: readonly BoardTask[], home?: string | null) =>
+  [...new Set([...tasks.map(t => t.project), ...(home ? [home] : [])])].sort()
+
+export const inProject = (tasks: readonly BoardTask[], project: string) => tasks.filter(t => t.project === project)
+
+/** The project to show: the one picked while it is still there, else the session's own, else general, else the first. */
+export function pickProject(tasks: readonly BoardTask[], picked: string | null, home?: string | null): string {
+  const names = projects(tasks, home)
+  if (picked && names.includes(picked)) return picked
+  if (home) return home
+  return names.includes(DEFAULT_PROJECT) ? DEFAULT_PROJECT : names[0] ?? DEFAULT_PROJECT
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const pad = (n: number) => String(n).padStart(2, '0')
+
+export const dayOf = (ms: number) => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export const fmtDay = (iso: string) => {
+  const [, m, d] = iso.split('-').map(Number)
+  return m && d ? `${d} ${MONTHS[m - 1]}` : iso
+}
+
+const isStatus = (v: unknown): v is BoardStatus => STATUSES.includes(v as BoardStatus)
+const isKind = (v: unknown): v is BoardKind => KINDS.includes(v as BoardKind)
+
+export const asLevel = (v: unknown): BoardLevel | null => (LEVELS.includes(v as BoardLevel) ? (v as BoardLevel) : null)
+
+export function normalize(raw: unknown): BoardTask[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap(item => {
+    if (typeof item !== 'object' || item === null) return []
+    const x = item as Record<string, unknown>
+    if (typeof x.id !== 'string' || !x.id) return []
+    return [{
+      id: x.id,
+      num: typeof x.num === 'number' && Number.isInteger(x.num) && x.num > 0 ? x.num : 0,
+      project: asProject(x.project) ?? DEFAULT_PROJECT,
+      title: String(x.title ?? ''),
+      note: String(x.note ?? ''),
+      kind: isKind(x.kind) ? x.kind : 'feature',
+      status: isStatus(x.status) ? x.status : 'todo',
+      priority: asLevel(x.priority),
+      impact: asLevel(x.impact),
+      ref: String(x.ref ?? ''),
+      rank: typeof x.rank === 'number' && Number.isFinite(x.rank) ? x.rank : 0,
+      created: typeof x.created === 'string' ? x.created : '',
+      done_on: typeof x.done_on === 'string' ? x.done_on : null,
+    }]
+  })
+}
+
+export function parseBoard(text: string): BoardTask[] {
+  const data: unknown = JSON.parse(text)
+  return numbered(normalize(Array.isArray(data) ? data : (data as { tasks?: unknown } | null)?.tasks))
+}
+
+const nextNum = (tasks: readonly BoardTask[]) => Math.max(0, ...tasks.map(t => t.num)) + 1
+
+/** Gives a task with no number, or a number already taken, the next free one, in file order. */
+export function numbered(tasks: readonly BoardTask[]): BoardTask[] {
+  const seen = new Set<number>()
+  let free = nextNum(tasks)
+  return tasks.map(t => {
+    if (t.num && !seen.has(t.num)) {
+      seen.add(t.num)
+      return t
+    }
+    return { ...t, num: free++ }
+  })
+}
+
+/** A task by its number ("12", "#12") or its id. */
+export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | undefined {
+  const m = /^\s*#?(\d+)\s*$/.exec(key)
+  return m ? tasks.find(t => t.num === Number(m[1])) : tasks.find(t => t.id === key.trim())
+}
+
+export const serialize = (tasks: readonly BoardTask[]) => JSON.stringify({ version: 1, tasks }, null, 2) + '\n'
+
+/** A lane in display order: Done newest first, the others by rank. */
+export function lane(tasks: readonly BoardTask[], status: BoardStatus): BoardTask[] {
+  const list = tasks.filter(t => t.status === status)
+  if (status === 'done') return list.sort((a, b) => (b.done_on ?? '').localeCompare(a.done_on ?? '') || b.rank - a.rank)
+  return list.sort((a, b) => a.rank - b.rank)
+}
+
+export function edgeRank(tasks: readonly BoardTask[], status: BoardStatus, where: 'top' | 'bottom'): number {
+  const ranks = tasks.filter(t => t.status === status).map(t => t.rank)
+  if (ranks.length === 0) return 1000
+  return status === 'done' || where === 'bottom' ? Math.max(...ranks) + 1000 : Math.min(...ranks) - 1000
+}
+
+export function slug(title: string, taken: ReadonlySet<string>): string {
+  const base = title.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'task'
+  let id = base
+  for (let n = 2; taken.has(id); n++) id = `${base}-${n}`
+  return id
+}
+
+/** "fix: broken export" → a fix titled "Broken export"; ask:, setup:, feat: likewise. */
+export function parseQuick(text: string): { title: string; kind: BoardKind } {
+  const m = /^\s*(feat|feature|fix|ask|q|setup)\s*:\s*(.+)$/i.exec(text)
+  if (!m) return { title: text.trim(), kind: 'feature' }
+  const word = (m[1] ?? '').toLowerCase()
+  const kind: BoardKind = word === 'fix' ? 'fix' : word === 'ask' || word === 'q' ? 'question' : word === 'setup' ? 'setup' : 'feature'
+  const rest = (m[2] ?? '').trim()
+  return { title: rest.charAt(0).toUpperCase() + rest.slice(1), kind }
+}
+
+export type TaskInput = { title: string; project?: string; note?: string; kind?: BoardKind; status?: BoardStatus; priority?: BoardLevel | null; impact?: BoardLevel | null; ref?: string }
+export type TaskPatch = Partial<Omit<BoardTask, 'id' | 'num' | 'rank' | 'created' | 'done_on'>>
+
+export function addTask(tasks: readonly BoardTask[], input: TaskInput, today: string): { tasks: BoardTask[]; task: BoardTask } {
+  const status = input.status ?? 'todo'
+  const task: BoardTask = {
+    id: slug(input.title, new Set(tasks.map(t => t.id))),
+    num: nextNum(tasks),
+    project: input.project ?? DEFAULT_PROJECT,
+    title: input.title.trim(),
+    note: (input.note ?? '').trim(),
+    kind: input.kind ?? 'feature',
+    status,
+    priority: input.priority ?? null,
+    impact: input.impact ?? null,
+    ref: (input.ref ?? '').trim(),
+    rank: edgeRank(tasks, status, 'bottom'),
+    created: today,
+    done_on: status === 'done' ? today : null,
+  }
+  return { tasks: [...tasks, task], task }
+}
+
+/** Edits a task; a new status puts it at the top of its lane and sets or clears `done_on`. */
+export function updateTask(tasks: readonly BoardTask[], id: string, patch: TaskPatch, today: string): BoardTask[] {
+  return tasks.map(t => {
+    if (t.id !== id) return t
+    const next = { ...t, ...patch }
+    if (patch.status && patch.status !== t.status) {
+      next.rank = edgeRank(tasks, patch.status, 'top')
+      next.done_on = patch.status === 'done' ? today : null
+    }
+    return next
+  })
+}
+
+export function counts(tasks: readonly BoardTask[]): Record<BoardStatus, number> {
+  const c = { todo: 0, doing: 0, waiting: 0, done: 0 }
+  for (const t of tasks) c[t.status]++
+  return c
+}
+
+/** What to look at next: the first task in progress, else the top of To do. */
+export const nextUp = (tasks: readonly BoardTask[]) => lane(tasks, 'doing')[0] ?? lane(tasks, 'todo')[0]
+
+/** The animations a change deserves: a burst for a task just done, a glow for a new or moved one. */
+export function diffEffects(prev: readonly BoardTask[], next: readonly BoardTask[], now: number): BoardEffect[] {
+  const before = new Map(prev.map(t => [t.id, t]))
+  const out: BoardEffect[] = []
+  for (const t of next) {
+    const old = before.get(t.id)
+    if (!old) out.push({ id: t.id, kind: 'new', until: now + 2400 })
+    else if (old.status !== t.status) out.push({ id: t.id, kind: t.status === 'done' ? 'done' : 'moved', until: now + (t.status === 'done' ? 1800 : 1400) })
+  }
+  return out
+}
+
+const EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
+
+/** A bar `width` cells wide filled to `pct`, smooth to an eighth of a cell. */
+export function bar(pct: number, width: number): { filled: string; empty: string } {
+  const cells = Math.max(0, Math.min(1, pct / 100)) * width
+  const full = Math.floor(cells)
+  const part = EIGHTHS[Math.round((cells - full) * 8)] ?? ''
+  const filled = '█'.repeat(full) + (full < width ? part : '')
+  return { filled, empty: '░'.repeat(Math.max(0, width - [...filled].length)) }
+}
+
+/** "high priority, low impact", or nothing for a task without labels. */
+export const labels = (t: BoardTask) => [t.priority && `${t.priority} priority`, t.impact && `${t.impact} impact`].filter(Boolean).join(', ')
+
+export function describe(tasks: readonly BoardTask[], status?: BoardStatus): string {
+  const lanes = status ? [status] : STATUSES
+  return lanes.map(s => {
+    const list = lane(tasks, s)
+    const rows = list.map(t => `- #${t.num} ${KIND_TAG[t.kind]} ${t.title}${labels(t) ? ` [${labels(t)}]` : ''}${t.ref ? ` (${t.ref})` : ''}${t.done_on ? ` done ${t.done_on}` : ''}${t.note ? `\n    ${t.note}` : ''}`)
+    return `${STATUS_NAME[s]} (${list.length})${rows.length ? '\n' + rows.join('\n') : ''}`
+  }).join('\n\n')
+}
+
+/** The board for the model: one project, or every project under its own heading. */
+export function describeProjects(tasks: readonly BoardTask[], status?: BoardStatus, project?: string): string {
+  const names = project ? [project] : projects(tasks)
+  return names.map(p => `# ${p}\n\n${describe(inProject(tasks, p), status)}`).join('\n\n')
+}

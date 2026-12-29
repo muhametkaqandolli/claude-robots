@@ -1,0 +1,9 @@
+{
+  "name": "claude-robots",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Running Claude Code sessions as robots beside the chat, with a task board.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server/server.mjs --open", "test": "node --test \"server/test/*.test.mjs\" \"tools/*.test.mjs\"" }
+}

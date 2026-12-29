@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='4' width='12' height='9' rx='2' fill='%23257de0'/%3E%3Ccircle cx='6' cy='8.5' r='1.4' fill='%23fff'/%3E%3Ccircle cx='10' cy='8.5' r='1.4' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="robot.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section class="studio" aria-labelledby="now-h">
+    <header><h1 id="now-h">Now</h1><p id="now-sum" role="status"></p><p id="limits"></p></header>
+    <ul id="robots"></ul>
+  </section>
+
+  <div class="filters">
+    <div class="seg" role="group" aria-label="Period" id="days">
+      <button type="button" data-v="7">7 days</button><button type="button" data-v="30">30 days</button><button type="button" data-v="90">90 days</button><button type="button" data-v="0">All</button>
+    </div>
+    <div class="seg" role="group" aria-label="Which tokens" id="measure">
+      <button type="button" data-v="output">Written by Claude</button><button type="button" data-v="all">All, with cache</button>
+    </div>
+    <p id="note"></p>
+  </div>
+
+  <section class="tiles" id="tiles" aria-label="Token totals"></section>
+
+  <section class="card">
+    <header><h2 id="chart-h">Tokens per day</h2>
+      <div class="seg" role="group" aria-label="Group by" id="group"><button type="button" data-v="daily">Day</button><button type="button" data-v="weekly">Week</button></div></header>
+    <div id="chart"></div>
+    <details><summary>Show as table</summary><div id="chart-table" class="scroll"></div></details>
+  </section>
+
+  <div class="two">
+    <section class="card"><header><h2>Models</h2></header><div id="models"></div></section>
+    <section class="card"><header><h2>Projects</h2></header><div id="projects"></div></section>
+  </div>
+  <div class="two">
+    <section class="card"><header><h2>Skills</h2></header><div id="skills"></div></section>
+    <section class="card"><header><h2>Commands you typed</h2></header><div id="commands"></div></section>
+    <section class="card"><header><h2>Tools</h2></header><div id="tools"></div></section>
+    <section class="card"><header><h2>Hooks</h2></header><div id="hooks"></div><p class="hint">Claude Code doesn't log every hook run, so real counts are higher.</p></section>
+  </div>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

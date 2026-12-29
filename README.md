@@ -1,0 +1,109 @@
+# Claude robots
+
+A mod for Claude Code. Two panes beside the chat: **Robots** shows your running sessions as robots, what each one does and which one needs you; **Tasks** is a to-do list per project that Claude keeps up to date. Give a robot a to-do and press Start.
+
+It also has a page at <http://localhost:4600> with the same robots and your token use per day, model, project, skill and tool.
+
+| Robot | Means |
+|---|---|
+| Working | Typing. The card says what it does |
+| Needs you | Hand up: a question, a plan, or a call that waits for your permission |
+| Done, your turn | Finished less than 30 minutes ago |
+| Failed | The last answer was an API error |
+| Resting | Finished longer ago |
+
+## Set up
+
+It needs Windows, the Claude app and Node 20 or newer. There is nothing else to install: the server comes with the mod and starts by itself.
+
+1. `claude plugin marketplace add <this folder>`
+2. `claude plugin install robots@claude-robots`
+3. Type `/reload-plugins` in each running session. `/robots` and `/board` open the panes.
+
+Settings are in `~/.claude/robots/settings.json`; the file is optional:
+
+| Setting | Means | Without it |
+|---|---|---|
+| `projects` | The folder that holds your projects, one folder each | `~/projects` |
+| `board` | The file of the task board | `~/.claude/robots/board.json` |
+| `sound` | A short sound with an alert | off; the pane has a switch |
+
+After a change to `projects` or `board`: `/reload-plugins`, and stop the server (it starts again by itself).
+
+## What is where
+
+- `hooks/`: the mod. `robots.tsx` and `tasks.tsx` are the two panes, `register.tsx` joins them, `place.ts` finds the folders.
+- `server/`: reads Claude Code's logs and answers the pane and the page. No dependencies.
+- `skills/review-project`: what the Review button asks for.
+- Your names, given tasks and board are in `~/.claude/robots`, never in here.
+
+## Privacy
+
+- The server answers only on this computer, and takes reports only from the mod. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
+- It reads `~/.claude/projects` (logs) and `~/.claude/sessions` (what runs now), and never writes there. Commands are never shown, only their description.
+- **For this repo:** `node tools/personal.mjs --all` finds home folders, email addresses and your own private words, one per line in `~/.claude/robots/private-words.txt`. Switch it on for every commit with `git config core.hooksPath .githooks`.
+
+## Good to know
+
+- Click a robot to open its session in the Claude app. A session in a terminal has no such link.
+- "Written by Claude" is output tokens. "All, with cache" adds input and cache, which is mostly the same text read again.
+- Claude Code logs only some hook runs, so the hook counts are too low.
+- The log format is Claude Code's own and can change. Then fix `server/lib/logs.mjs` or `server/lib/live.mjs`.
+
+## Names, to-dos and small robots
+
+Names and to-dos are edited in the Robots pane; the website only shows them. Both are kept in `~/.claude/robots/crew.json`.
+
+- **Names:** a named robot stays when its session isn't running, asleep; a click opens that session again. An empty name lets it go.
+- **To-dos:** the open tasks of the board. Give one to a robot and press Start: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
+- **Review:** a free robot of a project has a Review button: pick bugs, security, features, speed, tests, design, simpler code or everything. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
+- **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in the queue too; one without labels counts as medium.
+- **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.
+- **You are here:** the robot of the session you have open comes first, with a white frame.
+- **Started in the session itself:** type "Start #206" in a session and the task goes to its robot as soon as the session moves it to doing on the board. The server sees that in the session's log. Only for a task of that session's project, and a task you take back by hand stays taken back. (`pick` in `server/lib/crew.mjs`.)
+- **Why a robot stopped:** a session started with Start reports it at the end of its turn (the mod's tool `queue_task`): waiting for something, needs your answer, or finished. The card shows the reason and Open instead of Continue; the word is dropped once the session works again. Without a report the card says "Stopped, your turn", and Continue asks the session to go on, not to start over.
+- **What a task is up to:** each to-do is a card that says what its robot does with it now: starting, working, needs you, stopped, or stopped on an error. Start is gone while its robot is busy with a task, and comes back as Continue when it stops. If the prompt never arrives, Start comes back after 30 seconds. (`nowOf` in `server/lib/crew.mjs`; the drawings and the moving background are in `hooks/art.ts`.)
+- **Only in its own folder:** a task goes only to a session that runs in its project's folder (a worktree in it counts), checked by the server for giving, Start and the queue. Sessions in the projects folder itself take none. `~/.claude/mods` counts as the project `mods`.
+- **Small robots:** the subagents a session has at work, until they finish or write nothing for 10 minutes.
+
+## Task queue
+
+A robot with two or more to-dos has "Run all, one by one". It takes them in board order, leaving out the ones that wait for someone else.
+
+- The next task starts only after the session reported the last one finished (the mod's tool `queue_task`), or the board says it is done or waiting. A session that just goes quiet stops the queue there, with a message after a minute.
+- A pull request that only waits for your approval counts as finished. The queue approves and merges nothing, and the session's own permissions stay as they are.
+- From 80% of the 5-hour limit or 90% of the week no new task starts until the reset. A task under way goes on.
+- "Next task" leaves the current one; "Stop the queue" lets it end by itself. Closing the session ends the queue after a minute.
+
+The rules are in `server/lib/queue.mjs`.
+
+## Context, limits and resting robots
+
+- **Context:** how full a session's context is, told by the robots mod in that session; empty until its first answer.
+- **Limit guard (pane only):** from 80% of the 5-hour limit or 90% of the week, Start on a to-do asks once more.
+- **Resting robots (pane only)** take one line; More shows the rest.
+
+## Reload, open and close sessions
+
+- **Needs /reload-plugins:** a robot says so when an installed plugin or mod changed after its session last loaded them. A minute after the last change every session gets one message too. You type the command yourself: Claude Code doesn't let a mod run it. Skills load by themselves.
+- **New session** opens the Claude app with the folder filled in; the app asks you to confirm it. Its robot appears after your first message.
+- **New project:** type a name in the pane, or tell Claude in any session to make it a project (the mod's tool `new_project`, which fills in a brief too). It makes the folder with an empty git repository and opens a session there.
+- **Close** archives the session in the app, after a second press. Not for the session you are in, one that is working or waits for you, or one in a terminal.
+
+## Pull requests and CI
+
+A robot shows the pull request its session worked on last, and what it waits for: CI running or failed, a conflict, a review, or ready to merge.
+
+- Claude Code writes the link between a session and its PR into the log (`pr-link`). Without a PR the robot shows the branch of the session's folder, unless it is `main` or `master`.
+- The state comes from `gh pr view` with your GitHub login, only reading: every 30 seconds while something moves, else every 2 minutes. Of a check that ran twice, the newest run counts.
+- An hour after the merge or close the PR leaves the robot.
+
+## Mod and server
+
+- It reports every 3 seconds which calls wait for you and the plan limits, and gets everyone's robots back (`POST /api/report`). Without it, "Needs you" also has a 15-second guess and the plan limits are missing.
+- **Alerts:** a message in your other sessions when one needs you, stops on an error or finishes after at least 30 seconds of work, and once per window when a limit won't last (from 50% used). "Sound" in the pane adds a short Windows sound, played once by the server; It is off at first.
+- **Steps:** "Step 3 of 5" comes from the plan Claude reports with `update_plan` or the usage band's `progress`, read from the logs.
+- **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.
+- When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
+- After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it.
+- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin.

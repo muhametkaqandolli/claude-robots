@@ -1,0 +1,619 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Logs, describeTool, hookLabel, projectOf, toolLabel } from '../lib/logs.mjs';
+import { dayStart, stats } from '../lib/stats.mjs';
+import { appLink, liveSessions, liveStatus } from '../lib/live.mjs';
+import { Alerts } from '../lib/alerts.mjs';
+import { runsOutAt } from '../lib/forecast.mjs';
+import { finish, newQueue, outcome, step, waitingIn } from '../lib/queue.mjs';
+import { Plugins } from '../lib/reload.mjs';
+import { Crew, nowOf } from '../lib/crew.mjs';
+import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
+import { Steps } from '../lib/steps.mjs';
+import { Reports } from '../lib/reports.mjs';
+import { createServer } from '../server.mjs';
+
+const NOW = new Date(2026, 11, 28, 15, 0).getTime(); // a Monday
+const HOUR = 3600e3, DAY = 24 * HOUR;
+const iso = (ms) => new Date(ms).toISOString();
+let n = 0;
+const answer = (id, t, { out = 100, model = 'claude-opus-5-6', content = [], cwd = 'C:\\projects\\bakery', ...more } = {}) => JSON.stringify({ type: 'assistant', uuid: `u${n++}`, timestamp: iso(t), cwd,
+  message: { id, model, content, usage: { input_tokens: 1, output_tokens: out, cache_read_input_tokens: 1000, cache_creation_input_tokens: 10 } }, ...more });
+const use = (id, name, input = {}) => ({ type: 'tool_use', id, name, input });
+const command = (name, t, uuid = `u${n++}`) => JSON.stringify({ type: 'user', uuid, timestamp: iso(t), message: { content: `<command-name>/${name}</command-name>` } });
+
+async function setup(files, t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dash-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  for (const [name, lines] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+    await fs.writeFile(path.join(dir, name), Array.isArray(lines) ? lines.join('\n') + '\n' : lines);
+  }
+  const logs = new Logs({ root: path.join(dir, 'projects'), projectsDir: 'C:/projects' });
+  await logs.scan();
+  return { dir, logs };
+}
+
+test('one answer logged on several lines, or in two files, counts once with its final size', async (t) => {
+  const { logs } = await setup({
+    'projects/p/a.jsonl': [answer('m1', NOW, { out: 5 }), answer('m1', NOW, { out: 80 }), answer('m2', NOW, { out: 20 })],
+    'projects/p/b.jsonl': [answer('m1', NOW, { out: 80 })],
+  }, t);
+  const s = stats(logs, { days: 7, now: NOW });
+  assert.equal(s.totals.today.output, 100);
+  assert.equal(s.totals.today.answers, 2);
+  assert.equal(s.totals.today.all, 100 + 2 * 1011);
+});
+
+test('days follow the local calendar and empty days stay in the chart', async (t) => {
+  const midnight = dayStart(NOW);
+  const { logs } = await setup({ 'projects/p/a.jsonl': [answer('a', midnight, { out: 1 }), answer('b', midnight - 1, { out: 2 }), answer('c', NOW - 6 * DAY, { out: 4 }), answer('d', NOW - 7 * DAY, { out: 8 })] }, t);
+  const s = stats(logs, { days: 7, now: NOW });
+  assert.equal(s.totals.today.output, 1);
+  assert.equal(s.totals.yesterday.output, 2);
+  assert.equal(s.totals.week.output, 7);
+  assert.equal(s.totals.weekBefore.output, 8);
+  assert.equal(s.daily.length, 7);
+  assert.deepEqual(s.daily.map((d) => d.output), [4, 0, 0, 0, 0, 2, 1]);
+  assert.deepEqual(s.weekly.map((w) => [w.date, w.output]), [['2026-12-21', 6], ['2026-12-28', 1]]);
+  assert.equal(stats(logs, { days: 0, now: NOW }).totals.range.output, 15);
+});
+
+test('a clock change neither loses nor repeats a day', () => {
+  const at = new Date(2026, 9, 27, 12).getTime();
+  const days = Array.from({ length: 5 }, (_, i) => new Date(dayStart(at, i)).getDate());
+  assert.deepEqual(days, [27, 26, 25, 24, 23]);
+});
+
+test('models, projects, skills, commands, hooks and tools are ranked', async (t) => {
+  const { logs } = await setup({
+    'projects/p/a.jsonl': [
+      answer('m1', NOW, { out: 10, content: [use('t1', 'Bash'), use('t2', 'Skill', { skill: 'deliver' }), use('t3', 'mcp__ccd_turn__update_plan')] }),
+      answer('m2', NOW, { out: 90, model: 'claude-opus-5-5', cwd: 'C:\\projects\\blog\\src', content: [use('t4', 'Bash')] }),
+      command('compact', NOW, 'c1'), command('compact', NOW, 'c1'), command('compact', NOW, 'c2'),
+      JSON.stringify({ type: 'user', uuid: 'x', timestamp: iso(NOW), message: { content: 'what does <command-name>/fake</command-name> mean?' } }),
+      JSON.stringify({ type: 'attachment', uuid: 'h1', timestamp: iso(NOW), attachment: { type: 'hook_success', command: 'node C:/x/guard.mjs' } }),
+      JSON.stringify({ type: 'system', subtype: 'stop_hook_summary', uuid: 'h2', timestamp: iso(NOW), hookInfos: [{ command: 'bash "C:/x/guard.mjs"' }, { command: 'callback' }] }),
+    ],
+    'projects/p/a/subagents/agent-1.jsonl': [answer('s1', NOW, { out: 7 })],
+  }, t);
+  const s = stats(logs, { days: 7, now: NOW });
+  assert.deepEqual(s.models.map((m) => m.name), ['claude-opus-5-5', 'claude-opus-5-6']);
+  assert.deepEqual(s.projects.map((p) => p.name), ['blog', 'bakery']);
+  assert.deepEqual(s.top.commands, [{ name: '/compact', count: 2 }]);
+  assert.deepEqual(s.top.skills, [{ name: 'deliver', count: 1 }]);
+  assert.deepEqual(s.top.hooks[0], { name: 'guard.mjs', count: 2 });
+  assert.deepEqual(s.top.tools, [{ name: 'Bash', count: 2 }, { name: 'Skill', count: 1 }]);
+  assert.equal(s.totals.helpers.output, 7);
+});
+
+test('only what was added is read, half-written and broken lines do no harm', async (t) => {
+  const { dir, logs } = await setup({ 'projects/p/a.jsonl': ['not json "type":"assistant"', answer('m1', NOW)] }, t);
+  const file = path.join(dir, 'projects/p/a.jsonl'), next = answer('m2', NOW, { out: 50 });
+  await fs.appendFile(file, next.slice(0, 40));
+  await logs.scan();
+  assert.equal(stats(logs, { now: NOW }).totals.today.output, 100);
+  await fs.appendFile(file, next.slice(40) + '\n');
+  await logs.scan();
+  assert.equal(stats(logs, { now: NOW }).totals.today.output, 150);
+});
+
+test('no logs at all gives an empty page, not an error', async (t) => {
+  const { logs } = await setup({}, t);
+  const s = stats(logs, { days: 0, now: NOW });
+  assert.equal(s.ready, true);
+  assert.equal(s.totals.range.output, 0);
+  assert.equal(s.daily.length, 1);
+});
+
+test('status: working, needs you, done, failed, resting', () => {
+  const live = (pending = [], more = {}) => ({ pending: new Map(pending.map((p, i) => [i, { started: false, label: 'x', ...p }])), logsStarts: true, failed: false, ...more });
+  const of = (status, l, statusAt = NOW) => liveStatus({ status, statusAt, live: l, now: NOW }).state;
+  assert.equal(of('busy', live()), 'working');
+  assert.equal(of('busy', live([{ name: 'Bash', t: NOW - 60e3, started: true }])), 'working');
+  assert.equal(of('busy', live([{ name: 'Bash', t: NOW - 60e3, started: true }, { name: 'Bash', t: NOW - 60e3 }])), 'working', 'queued behind a running one');
+  assert.equal(of('busy', live([{ name: 'Bash', t: NOW - 5e3 }])), 'working');
+  assert.equal(of('busy', live([{ name: 'Bash', t: NOW - 60e3 }])), 'needs');
+  assert.equal(of('busy', live([{ name: 'Bash', t: NOW - 60e3 }], { logsStarts: false })), 'working', 'older logs do not say when a call starts');
+  assert.equal(of('busy', live([{ name: 'AskUserQuestion', t: NOW, started: true }])), 'needs');
+  assert.equal(of('waiting', live()), 'needs');
+  assert.equal(of('idle', live()), 'done');
+  assert.equal(of('idle', live([], { failed: true })), 'failed');
+  assert.equal(of('idle', live(), NOW - HOUR), 'resting');
+  assert.equal(of('busy', null), 'working');
+});
+
+test('running sessions: ended ones and broken files are skipped, results clear a call', async (t) => {
+  const s = (pid, more) => JSON.stringify({ pid, sessionId: `s${pid}`, cwd: 'C:\\projects\\sudoku', name: 'Fix it', startedAt: NOW, status: 'busy', statusUpdatedAt: NOW, ...more });
+  const { dir, logs } = await setup({
+    'sessions/1.json': s(1), 'sessions/2.json': s(2), 'sessions/3.json': '{"pid":', 'sessions/1.abc.key': 'secret',
+    'projects/p/s1.jsonl': [answer('m', NOW, { content: [use('t1', 'Read', { file_path: 'C:\\a\\b.ts' }), use('t2', 'Bash', { command: 'x', description: 'Run the tests' })] }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } }), JSON.stringify({ type: 'call-started', timestamp: iso(NOW), toolUseId: 't2' })],
+  }, t);
+  const list = await liveSessions({ sessionsDir: path.join(dir, 'sessions'), projectsDir: 'C:/projects', logs, now: NOW, isAlive: (p) => p === 1 });
+  assert.equal(list.length, 1);
+  assert.deepEqual([list[0].project, list[0].state, list[0].doing], ['sudoku', 'working', 'Run the tests']);
+});
+
+test('only sessions of the Claude app get a link, and only with a well-formed id', () => {
+  assert.equal(appLink('local_1234abcd-0000-4000-8000-000000000000'), 'claude://claude.ai/epitaxy/local_1234abcd-0000-4000-8000-000000000000');
+  for (const bad of [undefined, null, '', 'last', 'local_', 'local_a&source=x', 'javascript:alert(1)', 'local_' + 'a'.repeat(65)]) assert.equal(appLink(bad), null);
+});
+
+test('a click opens only a running session of the app, and only from the page itself', async (t) => {
+  const session = (id, more) => JSON.stringify({ pid: process.pid, sessionId: id, cwd: 'C:\\projects\\x', startedAt: NOW, status: 'idle', ...more });
+  const { dir } = await setup({ 'sessions/1.json': session('app', { hostSessionId: 'local_1' }), 'sessions/2.json': session('terminal') }, t);
+  const opened = [];
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', openInApp: (l) => opened.push(l) });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const host = `127.0.0.1:${server.address().port}`;
+  const post = (id, origin) => new Promise((resolve, reject) => http.request(`http://${host}/api/open?id=${id}`, { method: 'POST', headers: origin ? { origin } : {} }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end());
+  assert.equal(await post('app', 'https://evil.example'), 403);
+  assert.equal(await post('app'), 403);
+  assert.equal(await post('terminal', `http://${host}`), 404);
+  assert.equal(await post('claude://x', `http://${host}`), 404);
+  assert.deepEqual(opened, []);
+  assert.equal(await post('app', `http://${host}`), 204);
+  assert.deepEqual(opened, ['claude://claude.ai/epitaxy/local_1']);
+});
+
+test('a reporting session needs you only while a call waits, however slowly calls start', () => {
+  const pending = new Map([['a', { name: 'Read', label: 'Read x', t: NOW - HOUR, started: false }], ['b', { name: 'Bash', label: 'Push the branch', t: NOW - HOUR, started: false }]]);
+  const of = (waiting, status = 'busy') => liveStatus({ status, statusAt: NOW, now: NOW, waiting, live: { pending, logsStarts: true } });
+  assert.deepEqual(of(['Bash']), { state: 'needs', doing: 'Needs your OK: Push the branch' });
+  assert.equal(of(['Bash'], 'waiting').doing, 'Needs your OK: Push the branch'); // Claude Code's own status says only that it waits
+  assert.equal(of(['Edit']).doing, 'Needs your OK: Edit'); // not in the log yet
+  assert.equal(of([]).state, 'working');
+  assert.equal(of(null).state, 'needs'); // the guess, without the mod
+  assert.equal(of(['Bash'], 'idle').state, 'done');
+});
+
+test('reports: wrong ones are refused, old ones expire, the newest limits win until they reset', () => {
+  const r = new Reports(), week = { pct: 40, resetsAt: iso(NOW + DAY) }, ok = { session: 's', waiting: ['Bash'], limits: { at: 2, five: { pct: 10, resetsAt: iso(NOW + HOUR) }, week } };
+  for (const bad of [null, 'x', {}, { session: 's' }, { session: '../x', waiting: [] }, { session: 's', waiting: [1] }, { session: 's', waiting: ['<b>'] }, { ...ok, limits: { at: 1, five: { pct: 'x' } } }, { ...ok, limits: { at: 1, week: { pct: 1, resetsAt: 'soon' } } }]) assert.equal(r.take(bad, NOW), false, JSON.stringify(bad));
+  assert.equal(r.limits(NOW), null);
+  assert.ok(r.take(ok, NOW));
+  assert.ok(r.take({ session: 'older', waiting: [], limits: { at: 1, five: null, week: { ...week, pct: 5 } } }, NOW));
+  assert.deepEqual([r.waiting('s', NOW), r.waiting('older', NOW), r.waiting('none', NOW), r.waiting('s', NOW + 16_000)], [['Bash'], [], null, null]);
+  assert.equal(r.limits(NOW).week.pct, 40);
+  assert.deepEqual(r.limits(NOW + 2 * HOUR), { five: null, week: { ...week, runsOutAt: null } });
+});
+
+test('the mod can report and open, a website cannot, and robots come as pictures', async (t) => {
+  const { dir } = await setup({ 'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\x', startedAt: NOW, status: 'busy', hostSessionId: 'local_1' }) }, t);
+  const opened = [], played = [];
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', openInApp: (l) => opened.push(l), play: (k) => played.push(k), settingsFile: path.join(dir, 'settings.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`, mod = { 'x-robots-mod': '1' };
+  const report = (body, headers = mod) => fetch(`${base}/api/report`, { method: 'POST', headers, body });
+  const good = JSON.stringify({ session: 'app', waiting: ['Bash'], limits: null });
+  assert.equal((await report(good, {})).status, 403);
+  assert.equal((await report(good, { ...mod, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await fetch(`${base}/api/report`, { method: 'OPTIONS' })).status, 405); // so no website gets to send the header
+  assert.equal((await report('{')).status, 400);
+  assert.equal((await report(' '.repeat(9000))).status, 400);
+  const r = await (await report(good)).json();
+  assert.deepEqual([r.sessions[0].state, r.today, r.limits, r.alerts, r.sound], ['needs', 0, null, [], false]);
+  const sound = (body, headers = mod) => fetch(`${base}/api/sound`, { method: 'POST', headers, body }).then((x) => x.status);
+  assert.deepEqual([await sound('{"on":true}', {}), await sound('{"on":1}'), await sound('{"on":true}')], [403, 400, 204]);
+  assert.deepEqual(played, ['done']);
+  assert.equal((await (await report(good)).json()).sound, true);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'settings.json'), 'utf8')), { sound: true });
+  assert.equal((await fetch(`${base}/api/open?id=app`, { method: 'POST', headers: mod })).status, 204);
+  assert.deepEqual(opened, ['claude://claude.ai/epitaxy/local_1']);
+  const svg = await fetch(`${base}/robot.svg?state=needs&project=bakery`);
+  assert.equal(svg.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+  assert.match(await svg.text(), /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" .*<style>/);
+  assert.equal((await fetch(`${base}/robot.svg?state=${encodeURIComponent('"><script>')}`)).status, 400);
+});
+
+test('steps follow both plan tools, and the newest unfinished plan shows', () => {
+  const s = new Steps(); let n = 0;
+  const plan = (input) => s.take(`i${n++}`, 'mcp__ccd_turn__update_plan', input), band = (input) => s.take(`i${n++}`, 'mcp__usage-band__progress', input);
+  const at = () => s.now && [s.now.at, s.now.of, s.now.name];
+  plan({ advance: true }); assert.equal(s.now, null); // nothing to advance
+  plan({ items: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c', status: 'pending' }, { content: 'd', status: 'pending' }] });
+  assert.deepEqual(at(), [2, 4, 'b']);
+  s.take('x', 'mcp__ccd_turn__update_plan', { advance: true }); s.take('x', 'mcp__ccd_turn__update_plan', { advance: true });
+  assert.deepEqual(at(), [3, 4, 'c'], 'the same call twice counts once');
+  plan({ done: [3], start: 4 }); assert.deepEqual(at(), [4, 4, 'd']);
+  band({ task: 'T', steps: ['one', 'two'] }); assert.deepEqual(at(), [1, 2, 'one']);
+  band({ done: 1, blocked: 'CI' }); assert.equal(s.now.blocked, 'CI');
+  band({ done: 2, blocked: '' }); assert.deepEqual(at(), [4, 4, 'd']);
+  s.take('w', 'mcp__ccd_turn__wrap_up', { recap: '' }); assert.equal(s.now, null);
+  plan({ items: 'x' }); band({ steps: 5 }); s.take('y', 'Bash', { advance: true }); assert.equal(s.now, null);
+});
+
+test('alerts: once per change, not for what was so already, too short or gone again', () => {
+  const a = new Alerts(), s = (state, doing = 'x') => [{ id: 's', project: 'kp', title: 'T', state, doing }];
+  let now = NOW;
+  const after = (sec, state, doing) => { now += sec * 1000; return a.watch(s(state, doing), now).map((x) => x.kind); };
+  assert.deepEqual([after(0, 'needs'), after(9, 'needs')], [[], []], 'was so before we looked');
+  assert.deepEqual([after(2, 'working'), after(2, 'needs'), after(2, 'working'), after(9, 'working')], [[], [], [], []], 'gone again');
+  assert.deepEqual([after(2, 'needs', 'Needs your OK: Push'), after(4, 'needs', 'Needs your OK: Push'), after(4, 'needs')], [[], ['needs'], []]);
+  assert.equal(a.list.at(-1).text, 'kp needs you: OK for Push');
+  assert.deepEqual([after(20, 'working'), after(20, 'done'), after(4, 'done'), after(4, 'done'), after(4, 'resting'), after(9, 'resting')], [[], [], ['done'], [], [], []]);
+  assert.deepEqual([after(2, 'working'), after(5, 'done'), after(5, 'done')], [[], [], []], 'five seconds of work is no news');
+  assert.deepEqual([after(2, 'working'), after(5, 'failed'), after(5, 'failed')], [[], [], ['failed']]);
+  const ids = a.list.map((x) => x.id); assert.deepEqual(ids, [...new Set(ids)].sort((x, y) => x - y));
+  after(61, 'failed'); assert.equal(a.list.length, 0);
+  const five = { pct: 60, resetsAt: iso(now + HOUR), runsOutAt: now + 1000 };
+  assert.equal(a.watchLimits({ five: { ...five, pct: 40 }, week: null }, now).length, 0);
+  assert.equal(a.watchLimits({ five: { ...five, runsOutAt: null }, week: null }, now).length, 0);
+  assert.equal(a.watchLimits({ five, week: null }, now).length, 1);
+  assert.equal(a.watchLimits({ five, week: null }, now).length, 0, 'once per window');
+  assert.equal(a.watchLimits(null, now).length, 0);
+});
+
+test('the forecast goes by the last hour, else the average, and stays silent when too early', () => {
+  const five = (pct, left) => ({ pct, resetsAt: iso(NOW + left * HOUR) });
+  assert.equal(runsOutAt('five', five(50, 3), [], NOW), NOW + 2 * HOUR); // 50% in 2 hours
+  assert.equal(runsOutAt('five', five(20, 3), [], NOW), null); // lasts
+  assert.equal(runsOutAt('five', five(20, 3), [{ at: NOW - HOUR / 2, pct: 0 }], NOW), NOW + 2 * HOUR); // busy lately: 40% an hour
+  assert.equal(runsOutAt('five', five(50, 3), [{ at: NOW - HOUR, pct: 50 }], NOW), null); // quiet lately
+  assert.equal(runsOutAt('five', five(5, 4.9), [{ at: NOW - 60_000, pct: 1 }], NOW), null); // too early
+  assert.equal(runsOutAt('five', five(100, 1), [], NOW), NOW);
+  assert.equal(runsOutAt('week', five(50, 6 * 24), [], NOW), NOW + DAY);
+  assert.equal(runsOutAt('week', five(5, 7 * 24 - 2), [], NOW), null);
+});
+
+const run = (name, conclusion, startedAt = '1') => ({ name, workflowName: 'CI', conclusion, startedAt });
+const open_ = (more) => ({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', reviewDecision: '', headRefName: 'feat/x', statusCheckRollup: [run('a', 'SUCCESS'), run('b', 'SKIPPED')], ...more });
+
+test('a pull request says what it waits for, most pressing first', () => {
+  const of = (more) => { const v = verdict(open_(more)); return `${v.tone}: ${v.text}`; };
+  assert.equal(of({}), 'good: ready to merge, CI green');
+  assert.equal(of({ statusCheckRollup: [] }), 'warning: ready to merge, no CI');
+  assert.equal(of({ statusCheckRollup: [run('a', ''), run('b', 'SUCCESS'), run('c', '')] }), 'busy: CI running, 1 of 3 done');
+  assert.equal(of({ statusCheckRollup: [run('a', ''), run('b', 'FAILURE'), run('c', 'TIMED_OUT')] }), 'critical: CI failed: b and 1 more');
+  assert.equal(of({ statusCheckRollup: [run('a', 'FAILURE', '1'), run('a', 'SUCCESS', '2')] }), 'good: ready to merge, CI green', 'the re-run counts');
+  assert.equal(of({ statusCheckRollup: [run('a', 'SUCCESS', '2'), run('a', 'FAILURE', '1')] }), 'good: ready to merge, CI green');
+  assert.equal(of({ statusCheckRollup: [{ context: 'old', state: 'PENDING' }, { context: 'ok', state: 'SUCCESS' }] }), 'busy: CI running, 1 of 2 done');
+  assert.equal(of({ statusCheckRollup: [{ context: 'old', state: 'ERROR' }] }), 'critical: CI failed: old');
+  assert.equal(of({ mergeable: 'CONFLICTING' }), 'critical: has a merge conflict');
+  assert.equal(of({ mergeable: 'UNKNOWN' }), 'busy: CI green, GitHub still checks for conflicts');
+  assert.equal(of({ isDraft: true }), 'quiet: draft, CI green');
+  assert.equal(of({ reviewDecision: 'CHANGES_REQUESTED' }), 'warning: changes requested, CI green');
+  assert.equal(of({ reviewDecision: 'REVIEW_REQUIRED' }), 'warning: needs a review, CI green');
+  assert.equal(of({ state: 'MERGED', statusCheckRollup: [run('a', 'FAILURE')] }), 'good: merged');
+});
+
+test('a PR is read when due, kept while GitHub is silent, and forgotten an hour after the merge', async () => {
+  const link = { repo: 'o/r', number: 7 }; let now = NOW, answer = open_({ statusCheckRollup: [run('a', '')] }), calls = 0;
+  const prs = new Prs(async () => { calls++; if (answer instanceof Error) throw answer; return answer; });
+  const get = async (sec) => { now += sec * 1000; prs.get(link, now); await prs.settled(); return prs.get(link, now)?.text ?? null; };
+  assert.equal(prs.get(null, now), null);
+  assert.equal(prs.get(link, now), null, 'not known yet'); prs.get(link, now); await prs.settled();
+  assert.equal(calls, 1, 'one question at a time');
+  answer = open_();
+  assert.equal(await get(10), 'CI running, 0 of 1 done'); assert.equal(calls, 1);
+  assert.equal(await get(21), 'ready to merge, CI green'); assert.equal(calls, 2);
+  assert.equal(await get(100), 'ready to merge, CI green'); assert.equal(calls, 2);
+  const log = console.error; console.error = () => {}; answer = new Error('offline');
+  assert.equal(await get(21), 'state unknown, GitHub did not answer'); console.error = log;
+  answer = open_({ state: 'MERGED', mergedAt: iso(now) });
+  assert.equal(await get(121), 'merged');
+  assert.equal(await get(3700), null);
+});
+
+test('only GitHub links from the log are followed', () => {
+  const link = (more) => prLink({ prRepository: 'o/r', prNumber: 1, prUrl: 'https://github.com/o/r/pull/1', ...more });
+  assert.deepEqual(link({}), { repo: 'o/r', number: 1 });
+  for (const bad of [{ prRepository: '--web' }, { prRepository: 'o/r/x' }, { prNumber: '1' }, { prNumber: -1 }, { prUrl: 'https://evil.example/' }, { prRepository: undefined }]) assert.equal(link(bad), null, JSON.stringify(bad));
+});
+
+test('the branch comes from the repo or worktree around the folder, without main', async (t) => {
+  const { dir } = await setup({ 'r/.git/HEAD': 'ref: refs/heads/feat/a\n', 'r/sub/x': '', 'r/.git/worktrees/w/HEAD': 'ref: refs/heads/fix/b\n', 'w/.git': 'gitdir: ../r/.git/worktrees/w\n', 'm/.git/HEAD': 'ref: refs/heads/main\n', 'd/.git/HEAD': 'a1b2c3\n' }, t);
+  const of = (p) => branchOf(path.join(dir, p));
+  assert.deepEqual([await of('r'), await of('r/sub'), await of('w'), await of('m'), await of('d'), await of('none')], ['feat/a', 'feat/a', 'fix/b', null, null, null]);
+});
+
+test('a session shows the PR its log names last', async (t) => {
+  const line = (n) => JSON.stringify({ type: 'pr-link', sessionId: 's', prNumber: n, prUrl: `https://github.com/o/r/pull/${n}`, prRepository: 'o/r', timestamp: iso(NOW) });
+  const { dir, logs } = await setup({ 'projects/p/s.jsonl': [answer('m', NOW), line(1), line(2)], 'sessions/1.json': JSON.stringify({ pid: 1, sessionId: 's', cwd: 'C:\\nowhere', status: 'busy' }) }, t);
+  const prs = new Prs(async () => open_()), get = () => liveSessions({ sessionsDir: path.join(dir, 'sessions'), projectsDir: 'C:/projects', logs, prs, now: NOW, isAlive: () => true });
+  await get(); await prs.settled();
+  const [s] = await get();
+  assert.deepEqual([s.pr.number, s.pr.url, s.pr.text, s.branch], [2, 'https://github.com/o/r/pull/2', 'ready to merge, CI green', 'feat/x']);
+});
+
+test('names keep a robot while it sleeps, and tasks follow the board', async (t) => {
+  const task = (num, status, rank, more) => ({ id: `t${num}`, num, project: 'web-shop', title: `Task ${num}`, status, rank, ...more });
+  const { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [task(1, 'todo', 2), task(2, 'done', 1), task(3, 'doing', 9), task(4, 'todo', 1), { num: 'x' }] }) }, t);
+  const files = { file: path.join(dir, 'crew.json'), board: path.join(dir, 'board.json') }, robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', link: 'claude://1' };
+  const again = async () => { const c = new Crew(files); await c.load(); return c; };
+  let c = await again();
+  await c.rename(robot, '  mod \n developer  ' + 'x'.repeat(40));
+  assert.equal(c.name('local_1').length, 30);
+  await c.rename(robot, 'mod-developer');
+  assert.deepEqual(await c.asleep([robot]), []);
+  await c.asleep([{ ...robot, id: 's2', title: 'New title' }]); // after a /clear the session has a new id
+  c = await again();
+  assert.deepEqual(await c.asleep([]), [{ ...robot, id: 's2', title: 'New title', name: 'mod-developer' }]);
+  await c.assign(1, 'local_1');
+  assert.deepEqual((await (await again()).tasks()).map((x) => [x.num, x.robot]), [[3, null], [4, null], [1, 'local_1']]);
+  await c.tasks();
+  await fs.writeFile(files.board, '{ half'); assert.equal((await c.tasks()).length, 3, 'a board being written keeps the last one');
+  await fs.writeFile(files.board, JSON.stringify({ tasks: [task(1, 'done', 2)] })); await fs.utimes(files.board, 1, 1);
+  assert.deepEqual(await c.tasks(), []);
+  assert.doesNotMatch(await fs.readFile(files.file, 'utf8'), /"1"/, 'a done task leaves its robot');
+  await c.rename(robot, ' '); assert.deepEqual(await (await again()).asleep([]), []);
+  c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW), c.collect('s', NOW)], ['hi', null]);
+  c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
+});
+
+test('a task is given, started and handed to its session once; subagents show until they finish', async (t) => {
+  const board = { tasks: [{ num: 7, project: 'web-shop', title: 'Fix it', status: 'todo', rank: 1 }] };
+  const sub = (id, meta) => ({ [`projects/p/app/subagents/agent-${id}.jsonl`]: [answer(id, NOW)], [`projects/p/app/subagents/agent-${id}.meta.json`]: JSON.stringify(meta) });
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify(board), 'projects/p/app.jsonl': [answer('m', NOW)], ...sub('a', { agentType: 'reviewer', description: 'Check' }), ...sub('b', { agentType: 'Explore', finished: true }),
+    'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: NOW, status: 'busy', hostSessionId: 'local_1' }) }, t);
+  const { server, logs } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 'settings.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); await logs.scan();
+  const post = async (what, body, headers = { 'x-robots-mod': '1' }) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) }); return r.headers.get('content-type').includes('json') ? r.json() : r.status; };
+  const report = () => post('report', { session: 'app', waiting: [], limits: null });
+  assert.equal(await post('assign', { task: 7, robot: 'local_1' }, {}), 403);
+  assert.deepEqual([await post('assign', { task: 8, robot: 'local_1' }), await post('assign', { task: 7, robot: 'nobody' }), await post('name', { robot: 'nobody', name: 'x' }), await post('name', { robot: 'local_1' })], [400, 400, 400, 400]);
+  assert.equal(await post('start', { task: 7 }), 409, 'given to nobody');
+  assert.equal(await post('assign', { task: 7, robot: 'local_1' }), 204);
+  assert.equal(await post('start', { task: 7 }), 409, 'the session has no mod that listens');
+  assert.equal(await post('name', { robot: 'local_1', name: 'Memi' }), 204);
+  const r = await report();
+  assert.deepEqual([r.sessions[0].name, r.tasks[0].robot, r.prompt, r.sessions[0].helpers.map((h) => `${h.type}: ${h.task}`)], ['Memi', 'local_1', null, ['reviewer: Check']]);
+  assert.equal(await post('start', { task: 7 }), 204);
+  const nowIs = async () => (await (await fetch(`http://127.0.0.1:${server.address().port}/api/live`)).json()).tasks[0].now;
+  assert.equal(await nowIs(), 'sent');
+  const got = await report();
+  assert.match(got.prompt, /task #7 of the web-shop board: Fix it/);
+  assert.deepEqual([got.tasks[0].now, got.tasks[0].status], ['working', 'todo'], 'shown at once, before the board says it');
+  assert.equal((await report()).prompt, null);
+});
+
+test('a session is outdated once a plugin it loaded changes', async (t) => {
+  const user = [{ scope: 'user', lastUpdated: new Date(5000).toISOString() }];
+  const { dir } = await setup({
+    'plugins/installed_plugins.json': JSON.stringify({ plugins: { 'mine@local': user, 'far@web': user, 'off@local': user, 'other@local': [{ ...user[0], scope: 'project' }] } }),
+    'settings.json': JSON.stringify({ enabledPlugins: { 'off@local': false } }),
+    'market/.claude-plugin/marketplace.json': JSON.stringify({ plugins: [{ name: 'mine', source: './mine' }] }),
+    'market/mine/hooks/a.ts': 'x', 'market/mine/hooks/a.test.ts': 'x', 'market/mine/README.md': 'x', 'market/mine/.claude-plugin/types/b/index.d.ts': 'x',
+  }, t);
+  await fs.writeFile(path.join(dir, 'plugins/known_marketplaces.json'), JSON.stringify({ local: { source: { source: 'directory', path: path.join(dir, 'market') } }, web: { source: { source: 'github' } } }));
+  await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8);
+  const p = new Plugins(dir);
+  assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README and the engine\'s own types do not count');
+  assert.deepEqual([await p.since(4000, NOW), await p.since(5000, NOW), await p.since(8000, NOW)], [['far', 'mine'], ['mine'], []]);
+  assert.deepEqual(await new Plugins(path.join(dir, 'nothing')).since(0), []);
+  const a = new Alerts(), s = (reload) => [{ id: 'x', name: 'Memi', project: 'p', reload }];
+  assert.deepEqual(a.watchReload(s(['mine']), 1000, 1e6), [], 'was so before we looked');
+  assert.deepEqual(a.watchReload(s(['mine']), 990_000, 1e6), [], 'still being edited');
+  assert.match(a.watchReload(s(['mine']), 990_000, 1_060_000)[0].text, /^mine changed\. Type \/reload-plugins in Memi$/);
+  assert.deepEqual(a.watchReload(s(['mine']), 990_000, 1_070_000), [], 'said once');
+});
+
+test('a reload clears the notice, and a new session opens only in a real local folder', async (t) => {
+  const { dir } = await setup({ 'plugins/installed_plugins.json': JSON.stringify({ plugins: { 'far@web': [{ scope: 'user', lastUpdated: new Date(NOW + 10).toISOString() }] } }), 'work/app/a.txt': 'x', 'work/.hidden/a.txt': 'x',
+    'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\x', startedAt: NOW, status: 'busy' }) }, t);
+  const opened = [], work = path.join(dir, 'work').replaceAll('\\', '/');
+  const { server } = createServer({ claudeDir: dir, projectsDir: work, play: () => {}, openInApp: (l) => opened.push(l), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const report = async (loadedAt) => (await post('report', { session: 'app', waiting: [], limits: null, loadedAt })).json();
+  const r = await report(null);
+  assert.deepEqual([r.sessions[0].reload, r.folders], [['far'], [work, `${work}/app`]]);
+  assert.deepEqual((await report(NOW + 20)).sessions[0].reload, []);
+  assert.equal(r.sessions[0].context, null);
+  assert.equal((await (await post('report', { session: 'app', waiting: [], context: 0 })).json()).sessions[0].context, 0);
+  for (const bad of [{ loadedAt: 'x' }, { context: 101 }, { context: 'x' }, { context: -1 }]) assert.equal((await post('report', { session: 'app', waiting: [], ...bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await post('new', { folder: work }, {})).status, 403);
+  for (const folder of [`${work}/nope`, `${work}/app/a.txt`, '\\\\server\\share', 'app', null]) assert.equal((await post('new', { folder })).status, 400, String(folder));
+  assert.equal((await post('new', { folder: `${work}/app` })).status, 204);
+  assert.deepEqual(opened, [`claude://code/new?folder=${encodeURIComponent(path.join(dir, 'work', 'app'))}`]);
+});
+
+test('a queue goes on only when its task is finished', () => {
+  const T = (num, status = 'todo') => ({ num, status, title: `T${num}`, project: 'p' });
+  const q = newQueue(); let now = 1e6, state = 'done', since = 0, tasks = [T(1), T(2), T(3, 'waiting'), T(4)], limits = null, listens = true, session;
+  const look = (ms = 0) => { now += ms; return step(q, { session: session === null ? undefined : { state, since }, tasks, limits, listens, now }); };
+  const become = (s) => { state = s; since = now; };
+  listens = false; assert.equal(look(), null); assert.match(q.note, /does not answer/); listens = true;
+  limits = { five: { pct: 80 }, week: null }; assert.equal(look(), null); assert.match(q.note, /5-hour limit is 80% used/);
+  limits = { five: { pct: 79 }, week: { pct: 90 } }; assert.equal(look(), null); assert.match(q.note, /weekly/); limits = null;
+  assert.equal(look().send.num, 1);
+  assert.equal(look(30_000), null, 'not started yet, and not sent twice');
+  become('working'); assert.equal(look(1000), null);
+  become('needs'); assert.equal(look(600_000), null, 'waits for the person as long as it takes');
+  become('working'); look(1000); become('done');
+  assert.equal(look(2000), null); assert.equal(look(6000), null, 'quiet without a word: no next task'); assert.match(q.note, /without saying/);
+  assert.match(look(61_000).stuck, /waits at #1/); assert.equal(look(61_000), null, 'told once');
+  become('working'); look(1000); assert.equal(q.note, null); assert.equal(outcome(q, { finished: true }), true);
+  assert.equal(look(60_000), null, 'still talking'); become('done'); assert.equal(look(1000), null);
+  limits = { five: { pct: 85 } }; assert.equal(look(5000), null); limits = null;
+  assert.equal(look().send.num, 2);
+  become('working'); look(1000); outcome(q, { finished: false, note: 'Which colour?' }); look(1000); become('done'); look(6000); assert.equal(q.note, 'Which colour?');
+  become('working'); look(1000); assert.equal(q.note, null, 'answered'); become('done'); look(6000);
+  tasks = [T(1), T(2, 'waiting'), T(4)]; assert.equal(look(1000).send.num, 4, 'the board says it waits for someone else');
+  assert.equal(look(61_000), null); assert.match(q.note, /did not start/);
+  finish(q); assert.deepEqual(waitingIn(q, tasks), []); assert.equal(outcome(q, { finished: true }), false);
+  assert.match(look(1000).end, /3 tasks finished/);
+  const gone = newQueue(); assert.equal(step(gone, { session: undefined, tasks, now: 0 }), null); assert.match(step(gone, { session: { asleep: true }, tasks, now: 61_000 }).end, /closed/);
+});
+
+test('the queue over the server: run, report, skip, stop, and it outlives a restart', async (t) => {
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [1, 2, 3].map((num) => ({ num, project: 'web-shop', title: `T${num}`, status: 'todo', rank: num })) }), 'projects/p/app.jsonl': [answer('m', NOW)],
+    'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: Date.now() - 9000, status: 'idle', hostSessionId: 'local_1' }) }, t);
+  const files = { settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') };
+  const run = async () => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); return server; };
+  let server = await run();
+  const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json();
+  const until = async (ok) => { for (let i = 0; i < 40; i++) { const r = await report(); if (ok(r)) return r; await new Promise((x) => setTimeout(x, 200)); } assert.fail('waited too long'); };
+  const queue = (action) => post('queue', { robot: 'local_1', action });
+  assert.equal((await queue('run')).status, 409, 'not listening');
+  await report(); assert.equal((await queue('run')).status, 409, 'no to-dos');
+  for (const task of [1, 2, 3]) await post('assign', { task, robot: 'local_1' });
+  assert.equal((await post('outcome', { session: 'app', finished: true })).status, 409, 'no queue');
+  assert.deepEqual([(await post('queue', { robot: 'local_1', action: 'run' }, {})).status, (await queue('fly')).status, (await post('outcome', { session: 'app' })).status], [403, 400, 400]);
+  assert.equal((await queue('run')).status, 204);
+  assert.match((await until((r) => r.prompt)).prompt, /^Task #1 of the web-shop board, from the queue/);
+  assert.deepEqual((await report()).sessions[0].queue, { current: 1, left: 2, done: 0, note: null });
+  server.close(); server.closeAllConnections(); server = await run();
+  assert.deepEqual((await report()).sessions[0].queue.current, 1, 'kept over a restart');
+  assert.equal((await post('outcome', { session: 'app', finished: true })).status, 200, 'the words of an older mod');
+  assert.match((await until((r) => r.prompt)).prompt, /^Task #2/);
+  await queue('skip'); assert.match((await until((r) => r.prompt)).prompt, /^Task #3/);
+  await queue('stop'); assert.equal((await report()).sessions[0].queue, null);
+});
+
+test('a robot says why it stopped, and Continue does not start it over', async (t) => {
+  const file = (status) => JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: Date.now(), status, hostSessionId: 'local_1' });
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [{ num: 1, project: 'web-shop', title: 'T1', status: 'todo', rank: 1 }] }), 'projects/p/app.jsonl': [answer('m', NOW)], 'sessions/1.json': file('idle') }, t);
+  const files = { settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') };
+  const run = async () => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); return server; };
+  let server = await run();
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json();
+  const until = async (now) => { let r; for (let i = 0; i < 40; i++) { r = (await report()).tasks[0]; if (r.now === now) return r; await new Promise((x) => setTimeout(x, 100)); } assert.fail(`${r.now}, not ${now}`); };
+  const be = (status) => fs.writeFile(path.join(dir, 'sessions/1.json'), file(status));
+  const say = (outcome, note) => post('outcome', { session: 'app', outcome, note });
+  await report(); await post('assign', { task: 1, robot: 'local_1' });
+  assert.equal((await say('waiting')).status, 409, 'nothing was started');
+  await post('start', { task: 1 }); assert.match((await report()).prompt, /^I pressed Start[^]*move it to doing[^]*queue_task/);
+  await be('busy'); await until('working');
+  assert.equal((await say('great')).status, 400);
+  assert.equal((await say('waiting', 'the macOS check')).status, 200);
+  await be('idle'); assert.equal((await until('waiting')).why, 'the macOS check');
+  server.close(); server.closeAllConnections(); server = await run();
+  assert.equal((await until('waiting')).why, 'the macOS check', 'kept over a restart');
+  await be('busy'); assert.equal((await until('working')).why, null, 'it works on, so its old word is gone');
+  await say('needs_you', 'Which colour?'); await be('idle'); assert.equal((await until('asks')).why, 'Which colour?');
+  await be('busy'); await until('working'); await say('finished', 'PR 18'); await be('idle'); await until('finished');
+  await post('start', { task: 1 }); const { prompt } = await report();
+  assert.match(prompt, /^I pressed Continue[^]*don't start it over/); assert.doesNotMatch(prompt, /move it to doing/);
+});
+
+test('to-dos come by priority, then impact; a review goes to a free robot with an angle we know', async (t) => {
+  const task = (num, priority, impact) => ({ num, project: 'web-shop', title: `T${num}`, status: 'todo', rank: num, priority, impact });
+  const file = (status) => JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: 1, status, hostSessionId: 'local_1' });
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'low'), task(2), task(3, 'high', 'medium'), task(4, 'medium', 'high'), task(5, 'high', 'high'), task(6, 'urgent')] }), 'sessions/1.json': file('idle') }, t);
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json(), review = async (angle, ...more) => (await post('review', { robot: 'local_1', angle }, ...more)).status;
+  assert.equal(await review('bugs'), 409, 'not listening');
+  const { tasks } = await report();
+  assert.deepEqual(tasks.map((x) => x.num), [5, 3, 4, 2, 6, 1]); assert.deepEqual([tasks[0].priority, tasks[1].impact, tasks[4].priority], ['high', 'medium', null]);
+  assert.deepEqual([await review('bugs', {}), await review('rm -rf'), await review('security')], [403, 400, 204]);
+  assert.match((await report()).prompt, /this project \(web-shop\) for "security"[^]*robots:review-project[^]*\/skills\/review-project\/SKILL\.md/);
+  await fs.writeFile(path.join(dir, 'sessions/1.json'), file('busy')); assert.equal(await review('bugs'), 409, 'it is busy');
+});
+
+test('a task that a session starts itself goes to its robot', async (t) => {
+  const task = (num, project, status) => ({ num, project, title: `T${num}`, status, rank: num }), board = (...tasks) => JSON.stringify({ tasks });
+  const use = (id, name, input) => ({ type: 'tool_use', id, name: `mcp__robots__task_${name}`, input }), at = Date.now() - 60_000;
+  const { dir } = await setup({ 'robots/board.json': board(task(1, 'web-shop', 'doing'), task(2, 'web-shop', 'todo'), task(3, 'bakery', 'doing'), task(4, 'web-shop', 'doing'), task(5, 'web-shop', 'doing')),
+    'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: at, status: 'busy', hostSessionId: 'local_1' }),
+    'projects/p/app.jsonl': [answer('m1', at - 2000, { content: [use('a', 'update', { id: '#2', status: 'doing' }), use('b', 'update', { id: '3', status: 'doing' }), use('c', 'update', { id: '4', note: 'x' }), use('d', 'add', { title: 'T5', status: 'doing' })] }),
+      JSON.stringify({ type: 'user', timestamp: iso(at - 1500), message: { role: 'user', content: [{ tool_use_id: 'd', type: 'tool_result', content: [{ type: 'text', text: 'Added #5 to web-shop, Doing.' }] }] } }), answer('m2', at - 1000, { content: [use('e', 'update', { id: '1', status: 'doing' })] })] }, t);
+  const files = { settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') };
+  const run = async () => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); return server; };
+  let server = await run();
+  const post = async (what, body) => (await fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) }));
+  const tasks = async () => Object.fromEntries((await (await post('report', { session: 'app', waiting: [], limits: null })).json()).tasks.map((x) => [x.num, [x.robot, x.now]]));
+  let now; for (let i = 0; i < 40 && !(now = await tasks())[1][0]; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(now, { 1: ['local_1', 'working'], 5: ['local_1', 'doing'], 2: [null, 'todo'], 3: [null, 'doing'], 4: [null, 'doing'] }, 'not one still to do, of another project, or only noted');
+  assert.equal((await post('outcome', { session: 'app', outcome: 'waiting', note: 'CI' })).status, 200, 'and its word counts');
+  await post('assign', { task: 1, robot: null });
+  await new Promise((r) => setTimeout(r, 2500)); assert.equal((await tasks())[1][0], null, 'taken back, it stays so');
+  server.close(); server.closeAllConnections(); server = await run();
+  await new Promise((r) => setTimeout(r, 1500)); assert.equal((await tasks())[1][0], null, 'after a restart too');
+});
+
+test('a task goes only to a session in its own project folder', async (t) => {
+  const task = (num, project) => ({ num, project, title: `T${num}`, status: 'todo', rank: num });
+  const session = (id, cwd) => ({ [`sessions/${id}.json`]: JSON.stringify({ pid: process.pid, sessionId: `s${id}`, cwd, startedAt: 1, statusUpdatedAt: 1, status: 'idle', hostSessionId: `local_${id}` }) });
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'web-shop'), task(2, 'web-shop'), task(3, 'bakery')] }),
+    'crew.json': JSON.stringify({ robots: {}, tasks: { 1: 'local_1' } }), // given before the rule
+    ...session(1, 'C:\\projects'), ...session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1'), ...session(3, 'C:\\projects\\bakery') }, t);
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const r = await (await post('report', { session: 's1', waiting: [], limits: null })).json();
+  assert.equal(r.tasks.find((x) => x.num === 1).robot, null);
+  assert.deepEqual([(await post('start', { task: 1 })).status, (await post('queue', { robot: 'local_1', action: 'run' })).status], [409, 409]);
+  const refused = await post('assign', { task: 1, robot: 'local_1' });
+  assert.deepEqual([refused.status, await refused.text()], [409, '#1 belongs to web-shop. Give it to a session that runs in that folder.']);
+  assert.equal((await post('assign', { task: 1, robot: 'local_3' })).status, 409);
+  assert.deepEqual([(await post('assign', { task: 1, robot: 'local_2' })).status, (await post('assign', { task: 3, robot: 'local_3' })).status], [204, 204], 'a worktree counts as its project');
+});
+
+test('a new project gets its folder, a git repository and a session with the brief', async (t) => {
+  const { dir } = await setup({ 'work/old/a.txt': 'x', 'mods/robots/a.txt': 'x' }, t);
+  const opened = [], work = path.join(dir, 'work').replaceAll('\\', '/');
+  const { server } = createServer({ claudeDir: dir, projectsDir: work, play: () => {}, openInApp: (l) => opened.push(new URL(l)), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  assert.deepEqual((await (await post('report', { session: 'a', waiting: [] })).json()).folders.map((f) => f.split('/').pop()), ['work', 'old', 'mods']);
+  assert.equal((await post('project', { name: 'x1' }, {})).status, 403);
+  for (const name of ['', 'a', '../evil', 'a/b', 'C:\\x', 'x'.repeat(41), 5, null]) assert.equal((await post('project', { name })).status, 400, String(name));
+  assert.equal((await post('project', { name: 'Old' })).status, 409);
+  assert.equal(opened.length, 0);
+  assert.equal((await post('project', { name: ' Bread Shop ', brief: 'Sell bread & rolls?' })).status, 200);
+  assert.equal(await fs.readFile(path.join(work, 'bread-shop/.git/HEAD'), 'utf8'), 'ref: refs/heads/main\n');
+  assert.deepEqual([opened[0].searchParams.get('folder'), opened[0].searchParams.get('q')], [path.join(dir, 'work', 'bread-shop'), 'Sell bread & rolls?']);
+});
+
+test('a task says what its robot does with it right now', () => {
+  const t = (num, status = 'todo') => ({ num, status, robot: 'r' }), T = 1_000_000;
+  const now = (task, o = {}) => nowOf(task, { session: { state: 'resting' }, started: null, queue: null, robotTasks: [task], now: T, ...o });
+  const by = (state, got, ago = 60_000, task = t(1, 'doing')) => now(task, { session: { state }, started: { num: 1, at: T - ago, got: got ? T - ago : 0 } });
+  assert.deepEqual([now(t(1)), now(t(1), { session: undefined }), now(t(1, 'doing'), { session: { state: 'working', asleep: true } })], ['todo', 'todo', 'doing']);
+  assert.deepEqual([by('resting', false, 5000, t(1)), by('working', false, 5000, t(1)), by('resting', false, 31_000, t(1))], ['sent', 'sent', 'todo'], 'on its way, and back to Start when it got lost');
+  assert.deepEqual([by('resting', true, 5000), by('working', true), by('needs', true), by('failed', true), by('done', true), by('resting', true)], ['sent', 'working', 'needs', 'failed', 'paused', 'paused']);
+  assert.deepEqual([by('done', true, 60_000, t(1, 'waiting')), by('working', true, 60_000, t(1, 'waiting'))], ['waiting', 'working']);
+  const two = [t(1, 'doing'), t(2, 'doing')], busy = { session: { state: 'working' }, robotTasks: two };
+  assert.deepEqual([now(two[0], { ...busy, robotTasks: [two[0], t(3)] }), now(two[0], busy)], ['working', 'doing'], 'started by hand: only when it can be no other');
+  assert.deepEqual(two.map((x) => now(x, { ...busy, started: { num: 2, at: 0, got: 1 } })), ['doing', 'working']);
+  assert.deepEqual(two.map((x) => now(x, { ...busy, started: { num: 2, at: 0, got: 1 }, queue: { current: 1, sentAt: 1 } })), ['working', 'doing'], 'the queue knows better');
+});
+
+test('a server closed while it reads the logs ends', async (t) => {
+  const { dir } = await setup({}, t);
+  const { server, logs } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  let scans = 0; const scan = logs.scan.bind(logs); logs.scan = () => { scans++; return scan(); };
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise((r) => server.close(r));
+  await new Promise((r) => setTimeout(r, 2600));
+  assert.ok(scans <= 1, `${scans} looks at the logs`);
+});
+
+test('labels are short and never show a command', () => {
+  assert.equal(describeTool('Bash', { command: 'curl -H "token: abc"' }), 'Running a command');
+  assert.equal(describeTool('Edit', { file_path: 'C:\\a\\b.ts' }), 'Editing b.ts');
+  assert.equal(toolLabel('mcp__0ea9df73-0d8e-4c9a__create'), 'create');
+  assert.equal(toolLabel('mcp__robots__board'), 'board (robots)');
+  assert.equal(hookLabel('sh "${CLAUDE_PLUGIN_ROOT}/scripts/nsit-hook" Stop'), 'nsit-hook');
+  assert.equal(projectOf('C:\\projects', 'C:/projects'), 'general');
+  assert.equal(projectOf('C:\\projects-old\\x', 'C:/projects'), 'x');
+  assert.equal(projectOf(undefined, 'C:/projects'), 'unknown');
+});
+
+test('the server answers only this computer, only reads, and refuses wrong input', async (t) => {
+  const { dir } = await setup({ 'projects/p/a.jsonl': [answer('m1', Date.now())] }, t);
+  const { server, logs } = createServer({ claudeDir: dir, projectsDir: 'C:/projects' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  await logs.scan();
+  const get = (p, opts = {}) => new Promise((resolve, reject) => http.request({ port: server.address().port, host: '127.0.0.1', path: p, ...opts }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ code: res.statusCode, body: b })); }).on('error', reject).end());
+  assert.equal((await get('/')).code, 200);
+  assert.equal(JSON.parse((await get('/api/stats?days=7')).body).totals.today.output, 100);
+  assert.equal((await get('/api/stats?days=abc')).code, 400);
+  assert.equal((await get('/api/stats?days=-1')).code, 400);
+  assert.equal((await get('/../server.mjs')).code, 404);
+  assert.equal((await get('/', { headers: { host: 'evil.example' } })).code, 403);
+  assert.equal((await get('/api/live', { method: 'POST' })).code, 405);
+});

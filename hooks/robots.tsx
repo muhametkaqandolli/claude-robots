@@ -1,0 +1,670 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
+
+import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
+import { readPlace } from './place'
+import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
+
+const URL_ = 'http://127.0.0.1:4600'
+/** The server this mod brings along. */
+const SERVER = 'server/server.mjs'
+const PANE = 'robots'
+/** To-dos shown before "Show all". */
+const FEW = 5
+const EVERY_MS = 3000
+const START_AGAIN_MS = 60_000
+
+const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
+const problemAtom = atom({ plugin: 'robots', key: 'problem' } as const, null)
+const artAtom = atom({ plugin: 'robots', key: 'art' } as const, {})
+const meAtom = atom({ plugin: 'robots', key: 'me' } as const, '')
+const namingAtom = atom({ plugin: 'robots', key: 'naming' } as const, null)
+const projectAtom = atom({ plugin: 'robots', key: 'project' } as const, null)
+const givingAtom = atom({ plugin: 'robots', key: 'giving' } as const, null)
+const showAllAtom = atom({ plugin: 'robots', key: 'showAll' } as const, false)
+const startingAtom = atom({ plugin: 'robots', key: 'starting' } as const, null)
+const openAtom = atom({ plugin: 'robots', key: 'open' } as const, [])
+const loadedAtom = atom({ plugin: 'robots', key: 'loadedAt' } as const, null)
+const openingAtom = atom({ plugin: 'robots', key: 'opening' } as const, false)
+const reviewingAtom = atom({ plugin: 'robots', key: 'reviewing' } as const, null)
+const removingAtom = atom({ plugin: 'robots', key: 'removing' } as const, null)
+const closingAtom = atom({ plugin: 'robots', key: 'closing' } as const, null)
+
+const NAME: Record<RobotState, string> = { working: 'Working', needs: 'Needs you', done: 'Done, your turn', failed: 'Failed', resting: 'Resting' }
+const COLOR: Record<RobotState, string> = { working: 'suggestion', needs: 'warning', done: 'success', failed: 'error', resting: 'inactive' }
+
+const TONE: Record<RobotPr['tone'], string> = { good: 'success', busy: 'suggestion', warning: 'warning', critical: 'error', quiet: 'inactive' }
+
+/** What a Review can look for, as the server and the skill review-project know it. */
+const REVIEWS = [['bugs', 'Bugs'], ['security', 'Security'], ['features', 'New features'], ['speed', 'Speed'], ['tests', 'Missing tests'], ['design', 'Design'], ['simpler', 'Simpler code'], ['everything', 'Everything']] as const
+
+/** A to-do its robot is on right now. */
+const LIVE: RobotTask['now'][] = ['sent', 'working', 'needs']
+
+const QUEUE_TOOL = 'mcp__robots__queue_task'
+const QUEUE = {
+  name: 'queue_task',
+  description:
+    'Tells the Robots pane how a task stands. Call it only for a task whose prompt comes from that pane and names this tool: once, last thing in your turn, and again when it changes. ' +
+    'outcome "finished": done and checked, or its pull request is ready and only waits for approval; a queue then starts the next task. ' +
+    'outcome "waiting": it waits for something other than the user, such as CI or another person. ' +
+    'outcome "needs_you": it failed, is not checked, or needs an answer from the user. A queue waits on both, and you can report "finished" later.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      outcome: { type: 'string', enum: ['finished', 'waiting', 'needs_you'] },
+      note: { type: 'string', description: 'Why, in a few words: what is finished, waited for or needed' },
+    },
+    required: ['outcome'],
+  },
+}
+
+const PROJECT_TOOL = 'mcp__robots__new_project'
+const PROJECT = {
+  name: 'new_project',
+  description:
+    'Turns what this conversation came to into a project of its own: makes its folder in the projects folder with an empty git repository, and opens a new session there in the Claude app with your brief filled in. ' +
+    'The user confirms the folder and sends it. Use it when the user says so or agreed to it, never for a project whose folder exists. Write nothing for the project in this session first.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'Folder name: short, lower case, dashes, like "bread-shop"' },
+      brief: { type: 'string', description: 'The first message of the new session, for someone who has not seen this conversation: the goal, what was decided and why, limits, the first step, and to write a short CLAUDE.md first. At most 4000 characters. No secrets.' },
+    },
+    required: ['name', 'brief'],
+  },
+}
+
+type Wait = { tool: string; input: Record<string, unknown> }
+let waits: Wait[] = []
+let limits: { at: number; five: RobotLimit | null; week: RobotLimit | null } | null = null
+let seen = false
+let startedAt = -Infinity
+let lastAlert: number | null = null
+let asking = false
+let again = false
+const fetching = new Set<string>()
+
+/** Whether this call is the one that waited: the permission event has no call id, so its input decides. */
+const isCall = (w: Wait, call: Record<string, unknown>) =>
+  w.tool === call.tool && Object.entries(w.input).every(([k, v]) => JSON.stringify(call[k]) === JSON.stringify(v))
+
+function settle(call: Record<string, unknown>): boolean {
+  const i = waits.findIndex(w => isCall(w, call))
+  if (i < 0) return false
+  waits = waits.filter((_, n) => n !== i)
+  return true
+}
+
+function keepLimits(windows: readonly SessionRateLimit[], at: number) {
+  const of = (kind: string): RobotLimit | null => {
+    const w = windows.find(x => x.kind === kind)
+    return w?.resetsAt ? { pct: w.percentUsed, resetsAt: w.resetsAt } : null
+  }
+  const five = of('five_hour'), week = of('seven_day')
+  if (five || week) limits = { at, five, week }
+}
+
+/** The plan limit that is nearly used up, if any: 80% of the 5 hours or 90% of the week. */
+function tightLimit(limits: RobotView['limits']) {
+  if (limits?.week && limits.week.pct >= 90) return { name: 'weekly', ...limits.week }
+  if (limits?.five && limits.five.pct >= 80) return { name: '5-hour', ...limits.five }
+  return null
+}
+
+/** Starts the dashboard server without a window; a second one at the same time finds the port taken and ends. */
+async function startServer($: EngineInterface) {
+  const now = await $.clock.now()
+  if (now - startedAt < START_AGAIN_MS) return
+  startedAt = now
+  await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList '"${$.plugin.root.replace(/'/g, "''")}/${SERVER}"','--idle-exit','10'`])
+}
+
+/** Tells the dashboard about this session and gets everyone's robots back. */
+async function report($: EngineInterface) {
+  if (asking) {
+    again = true // something changed while the last report was on its way
+    return
+  }
+  asking = true
+  try {
+    const session = await $.session.id()
+    const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
+    const { ok, status, text } = await $.http.fetch(`${URL_}/api/report`, {
+      method: 'POST', timeoutMs: 5000,
+      headers: { 'content-type': 'application/json', 'x-robots-mod': '1' },
+      body: JSON.stringify({ session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom) }),
+    })
+    if (!ok) {
+      await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
+      return
+    }
+    const got = JSON.parse(text) as RobotView & { alerts?: RobotAlert[]; prompt?: string | null }
+    const view: RobotView = {
+      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, state, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, state, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })),
+      tasks: got.tasks.map(t => ({ ...t, now: t.now ?? t.status, why: t.why ?? null, priority: t.priority ?? null, impact: t.impact ?? null })), // an older server knows only the status
+      folders: got.folders ?? [],
+      today: got.today,
+      limits: got.limits,
+      sound: got.sound === true,
+    }
+    const alerts = got.alerts ?? []
+    // What happened before this session listened is no news, and what happens here you see here.
+    if (lastAlert !== null) for (const a of alerts) if (a.id > lastAlert && a.session !== session) $.ui.toast(a.text, { timeoutMs: a.kind === 'done' ? 6000 : 12_000 })
+    lastAlert = alerts.reduce((max, a) => Math.max(max, a.id), lastAlert ?? 0)
+    if (got.prompt) void $.prompt.submit({ text: got.prompt }) // a task you started on this robot
+    const before = await read($, viewAtom)
+    if (JSON.stringify(before) !== JSON.stringify(view)) await update($, viewAtom, () => view) // else nothing is redrawn
+    if ((await read($, problemAtom)) !== null) await update($, problemAtom, () => null)
+    if ((await read($, meAtom)) !== session) await update($, meAtom, () => session)
+    if (seen) for (const s of view.sessions) {
+      await draw($, artOf(s))
+      for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
+    }
+  } catch {
+    if (seen) { // where nobody looks at the pane, nothing is started for it
+      try {
+        await update($, problemAtom, () => 'Starting the dashboard server…')
+        await startServer($)
+      } catch {
+        await update($, problemAtom, () => 'Could not start the dashboard server. It needs Node 20 or newer.')
+      }
+    }
+  } finally {
+    asking = false
+  }
+  if (again) {
+    again = false
+    await report($)
+  }
+}
+
+type Art = { state: RobotState; of: string }
+const called = (s: RobotSession) => s.name ?? s.project
+const artOf = (s: RobotSession): Art => ({ state: s.state, of: called(s) })
+const artKey = (a: Art) => `${a.state} ${a.of}`
+
+async function draw($: EngineInterface, s: Art) {
+  const key = artKey(s)
+  if (fetching.has(key) || (await read($, artAtom))[key]) return
+  fetching.add(key)
+  try {
+    const { ok, text } = await $.http.fetch(`${URL_}/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
+    if (ok) await update($, artAtom, art => ({ ...art, [key]: text }))
+  } finally {
+    fetching.delete(key)
+  }
+}
+
+async function openSession($: EngineInterface, s: RobotSession) {
+  try {
+    const { ok } = await $.http.fetch(`${URL_}/api/open?id=${encodeURIComponent(s.id)}`, { method: 'POST', headers: { 'x-robots-mod': '1' } })
+    if (!ok) $.ui.toast("Couldn't open that session. Is it still open in Claude?")
+  } catch {
+    $.ui.toast('The dashboard server does not answer.')
+  }
+}
+
+/** explorer.exe ends with code 1 even when it opened the page, so only a failed start counts. */
+async function openDashboard($: EngineInterface) {
+  try {
+    await $.process.run(['explorer.exe', 'http://localhost:4600'])
+  } catch {
+    $.ui.toast('Could not open the browser. The dashboard is at http://localhost:4600')
+  }
+}
+
+/** Tells the server what you decided, then draws the answer. */
+async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'new' | 'queue' | 'project' | 'review', body: { angle?: string; action?: 'run' | 'skip' | 'stop'; folder?: string; robot?: string | null; name?: string; task?: number }) {
+  try {
+    const { ok, status, text } = await $.http.fetch(`${URL_}/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify(body) })
+    if (!ok) $.ui.toast(status === 404 || status === 405 ? 'The dashboard server is an older version. Restart it.' : text)
+    else if (what === 'review') $.ui.toast('The review starts. Its finds, 10 at most, come to the to-dos.')
+    else if (what === 'project') $.ui.toast(`Made ${text}. Confirm the folder in the new session.`)
+    await report($)
+  } catch {
+    $.ui.toast('The dashboard server does not answer.')
+  }
+}
+
+/** Takes a to-do off the board for good. The file is read again right before, as other sessions write it too. */
+async function removeTask($: EngineInterface, num: number) {
+  try {
+    const file = (await readPlace($)).board
+    const board = JSON.parse(String(await $.fs.read(file))) as { tasks: { num: number }[] }
+    const tasks = board.tasks.filter(t => t.num !== num)
+    if (tasks.length !== board.tasks.length) await $.fs.write(file, JSON.stringify({ ...board, tasks }, null, 2) + '\n')
+    await report($)
+  } catch {
+    $.ui.toast(`Couldn't remove #${num}. Try again.`)
+  }
+}
+
+/** Archives a session in the Claude app, which stops it. The app has the last word, and what it says is shown. */
+async function closeSession($: EngineInterface, s: RobotSession) {
+  try {
+    const { content, isError } = await $.mcp.call('ccd_session_mgmt', 'archive_session', { session_id: s.key, reason: 'You pressed Close in the Robots pane' })
+    const said = content.map(c => ('text' in c ? c.text : '')).join(' ')
+    $.ui.toast(said.slice(0, 300) || (isError ? "Couldn't close it." : `${called(s)} is closed.`), { timeoutMs: 12_000 })
+    return !isError
+  } catch (err) {
+    $.ui.toast(`Couldn't close it from here: ${String(err).slice(0, 200)}. Right-click the session in the sidebar to archive it.`, { timeoutMs: 12_000 })
+    return false
+  }
+}
+
+async function setSound($: EngineInterface, on: boolean) {
+  try {
+    const { ok } = await $.http.fetch(`${URL_}/api/sound`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify({ on }) })
+    if (!ok) $.ui.toast("Couldn't change the sound.")
+    await report($)
+  } catch {
+    $.ui.toast('The dashboard server does not answer.')
+  }
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** "16:40" within a day, else "Fri 21:00". */
+function clock(at: number, now: number): string {
+  const d = new Date(at), pad = (n: number) => String(n).padStart(2, '0')
+  return `${at - now < 20 * 3600e3 ? '' : `${DAYS[d.getDay()]} `}${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const short = (n: number) => (n < 1000 ? String(n) : n < 1_000_000 ? `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K` : `${(n / 1_000_000).toFixed(1)}M`)
+
+/** The robots pane, at the start of a session. */
+export async function start($: EngineInterface) {
+  waits = []
+  if ((await read($, loadedAtom)) === null) {
+    const now = await $.clock.now()
+    await update($, loadedAtom, () => now)
+  }
+  await $.command.register({ name: 'robots', description: 'Show your running sessions as robots' })
+    .catch(err => $.ui.toast(`robots: no slash command: ${String(err)}`))
+  await $.tool.register({ ...QUEUE, inputSchema: { ...QUEUE.inputSchema } })
+    .catch(err => $.ui.toast(`robots: the queue can't hear this session: ${String(err)}`))
+  await $.tool.register({ ...PROJECT, inputSchema: { ...PROJECT.inputSchema } }).catch(() => {}) // the pane can do it too
+  try {
+    keepLimits((await $.session.usage()).rateLimits, await $.clock.now())
+  } catch {
+    // none known yet: session.measure brings them
+  }
+  $.clock.every(EVERY_MS, () => void report($))
+  void $.ui.open({ id: PANE, title: 'Robots' })
+}
+
+export const register: Register = on => {
+  on('tool.call', { tool: QUEUE_TOOL }, async ($, e) => {
+    const said = e as unknown as { outcome?: string; note?: string }
+    if (!['finished', 'waiting', 'needs_you'].includes(said.outcome ?? '')) return { deny: 'outcome must be "finished", "waiting" or "needs_you"' }
+    try {
+      const { text } = await $.http.fetch(`${URL_}/api/outcome`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' },
+        body: JSON.stringify({ session: await $.session.id(), outcome: said.outcome, note: said.note }),
+      })
+      return { result: text }
+    } catch {
+      return { result: 'The dashboard server does not answer, so the pane does not show it. Tell the user how the task ended.' }
+    }
+  })
+
+  on('tool.call', { tool: PROJECT_TOOL }, async ($, e) => {
+    const { name, brief } = e as unknown as { name?: string; brief?: string }
+    try {
+      const { ok, text } = await $.http.fetch(`${URL_}/api/project`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify({ name, brief }) })
+      return ok ? { result: `Made ${text}. A new session there is open in the app with your brief filled in: the user confirms the folder and sends it. The work goes on there, not here.` } : { deny: text }
+    } catch {
+      return { deny: 'The dashboard server does not answer. Open the Robots pane, which starts it.' }
+    }
+  })
+
+  // Written before the reload, which starts this module anew.
+  on('command.run', { command: 'reload-plugins' }, async ($, e, next) => {
+    const now = await $.clock.now()
+    await update($, loadedAtom, () => now)
+    return next(e)
+  })
+
+  on('command.run', { command: 'robots' }, async $ => {
+    const opened = await $.ui.open({ id: PANE, title: 'Robots', focus: true })
+    return { text: opened.isPlaced ? 'Robots opened.' : 'The robots open once there is room for them.' }
+  }).catch(() => ({ text: 'Could not open the robots.' }))
+
+  on('classic.PermissionRequest', async ($, e, next) => {
+    waits = [...waits, { tool: e.tool_name, input: (e.tool_input ?? {}) as Record<string, unknown> }]
+    void report($)
+    return next(e)
+  })
+
+  // After the yes the tool runs; after a no the call ends without having run.
+  on('tool.run', async ($, e, next) => {
+    if (settle(e as unknown as Record<string, unknown>)) void report($)
+    return next(e)
+  })
+  on('tool.call', async ($, e, next) => {
+    try {
+      return await next(e)
+    } finally {
+      if (settle(e as unknown as Record<string, unknown>)) void report($)
+    }
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined && waits.length) {
+      waits = []
+      void report($)
+    }
+    return next(e)
+  })
+
+  on('session.measure', async ($, e, next) => {
+    keepLimits(e.rateLimits, await $.clock.now())
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    seen = true
+    const table = $.ui.resolve(e)
+    const { Box, Text, Button, Link } = table
+    const Svg = 'Svg' in table ? table.Svg : undefined
+    const view = await read($, viewAtom)
+    const problem = await read($, problemAtom)
+    const art = await read($, artAtom)
+    const me = await read($, meAtom)
+    const now = await $.clock.now()
+    const naming = await read($, namingAtom)
+    const project = await read($, projectAtom)
+    const giving = await read($, givingAtom)
+    const showAll = await read($, showAllAtom)
+    const opening = await read($, openingAtom)
+    const closing = await read($, closingAtom)
+    const reviewing = await read($, reviewingAtom)
+    const removing = await read($, removingAtom)
+    const starting = await read($, startingAtom)
+    const open = await read($, openAtom)
+    const tight = tightLimit(view?.limits ?? null)
+    const Select = 'Select' in table ? table.Select : undefined
+    const Input = 'Input' in table ? table.Input : undefined
+    if (!view) return <Box><Text dimColor>{problem ?? 'Looking for your sessions…'}</Text></Box>
+
+    const ready: RobotTask[] = view.tasks.filter(t => t.status !== 'waiting') // the rest waits for someone else
+    const projects = [...new Set(ready.map(t => t.project))]
+    const list = ready.filter(t => t.project === project)
+    const old = view.sessions.filter(s => s.reload.length)
+    const startIn = (folder: string) => void (async () => {
+      await update($, openingAtom, () => false)
+      await decide($, 'new', { folder })
+    })()
+    const chip = (level: RobotLevel | null, of: string, inks: Record<RobotLevel, string>) => level && (
+      <Box borderStyle="round" borderColor={`${inks[level]}66`} backgroundColor={`${inks[level]}26`} paddingX={0.8} paddingY={0}><Text size="caption" weight="medium">{level.charAt(0).toUpperCase() + level.slice(1)} {of}</Text></Box>
+    )
+    /** Asks once more, as a removed to-do does not come back. */
+    const sure = (t: RobotTask) => removing === t.num && (
+      <Box flexDirection="column" gap={0.3} paddingLeft={2}>
+        <Text color="warning" wrap="wrap">Remove #{t.num} from the board? This can't be undone.</Text>
+        <Box gap={1}>
+          <Button key={`gone:${t.num}`} label={`Remove #${t.num} for good`} onPress={() => void (async () => {
+            await update($, removingAtom, () => null)
+            await removeTask($, t.num)
+          })()}>Remove</Button>
+          <Button key={`stay:${t.num}`} onPress={() => void update($, removingAtom, () => null)}>Keep</Button>
+        </Box>
+      </Box>
+    )
+    const remove = (t: RobotTask, word = '✕') => !LIVE.includes(t.now) && <Button key={`del:${t.num}`} plain dimColor label={`Remove #${t.num}`} onPress={() => void update($, removingAtom, n => (n === t.num ? null : t.num))}>{word}</Button>
+    /** A to-do as a card: what it is up to in a drawing, a colour and words. */
+    const todo = (t: RobotTask, owner: string | null, action: RenderChildren) => {
+      const { name, color, ink, glyph } = TASK[t.now]
+      return (
+        <Box gap={1} alignItems="center" justifyContent="space-between" borderStyle="round" borderColor={t.now === 'todo' || t.now === 'waiting' ? 'promptBorder' : ink} backgroundColor={`${ink}1f`} paddingX={1} paddingY={0.3}>
+          <Box gap={1} alignItems="center" flexShrink={1}>
+            <Box flexShrink={0}>{Svg ? <Svg source={taskIcon(t.now)} alt={name} width={26} height={26} /> : <Text color={color}>{glyph}</Text>}</Box>
+            <Box flexDirection="column" flexShrink={1}>
+              <Text weight="medium" maxLines={2}>{t.title}</Text>
+              {t.why && <Text size="footnote" dimColor maxLines={3}>{t.why}</Text>}
+              <Text size="caption" wrap="truncate-end"><Text color={color}>{name}</Text><Text dimColor> · #{t.num}{owner ? ` · ${owner}` : ''}</Text></Text>
+              {(t.priority || t.impact) && <Box gap={0.6} flexWrap="wrap">{chip(t.priority, 'priority', PRIORITY)}{chip(t.impact, 'impact', IMPACT)}</Box>}
+            </Box>
+          </Box>
+          {action && <Box flexShrink={0}>{action}</Box>}
+        </Box>
+      )
+    }
+    const plan = [['5 hours', view.limits?.five], ['Week', view.limits?.week]] as const
+    return (
+      <Box flexDirection="column">
+      {Svg && <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden" flexDirection="column"><Svg source={SCENE} alt="Slow lights and stars" /></Box>}
+      <Box flexDirection="column" gap={1}>
+        <Box position="absolute" width={0} height={0} />{/* lifts this Box above the lights: the desktop app raises only a Box that holds an absolute one, and without it the lights take every click */}
+        {problem && <Text color="warning" wrap="wrap">{problem}</Text>}
+        {old.length > 0 && <Text color="warning" wrap="wrap">{old.length} of {view.sessions.filter(s => !s.asleep).length} sessions need /reload-plugins</Text>}
+        {[...view.sessions].sort((a, b) => Number(b.id === me) - Number(a.id === me)).map(s => { // the one you are in comes first
+          const svg = art[artKey(artOf(s))]
+          const mine = view.tasks.filter(t => t.robot === s.key)
+          const rests = s.state === 'resting' && s.id !== me && !s.helpers.length && !s.queue
+          if (rests && !open.includes(s.key)) {
+            const more = [s.asleep ? 'Asleep' : 'Resting', s.reload.length && 'needs /reload-plugins', mine.length && `${mine.length} to-do${mine.length > 1 ? 's' : ''}`, s.pr && `PR ${s.pr.number}: ${s.pr.text}`].filter(Boolean).join(' · ')
+            const line = (
+              <Box gap={1} alignItems="center">
+                <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt="" width={40} height={36} /> : <Text color="inactive">●</Text>}</Box>
+                <Box flexDirection="column" flexShrink={1} minWidth={0}>
+                  <Text weight="semibold" wrap="truncate-end">{called(s)}</Text>
+                  <Text size="caption" dimColor wrap="truncate-end">{more}</Text>
+                </Box>
+              </Box>
+            )
+            return (
+              <Box key={`r:${s.id}`} gap={1} alignItems="center" justifyContent="space-between" borderStyle="round" borderColor="promptBorder" backgroundColor={`${INK.resting}14`} paddingX={1} paddingY={0.3}>
+                {s.link ? <Button key={`s:${s.id}`} plain label={`Open ${called(s)}: ${s.title}, ${more}`} onPress={() => void openSession($, s)}>{line}</Button> : line}
+                <Button key={`more:${s.key}`} plain dimColor onPress={() => void update($, openAtom, keys => [...keys, s.key])}>More</Button>
+              </Box>
+            )
+          }
+          const ink = INK[s.state], full = s.context === null ? null : Math.round(s.context)
+          const card = (
+            <Box gap={1} alignItems="center">
+              <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt={`Robot: ${NAME[s.state]}`} width={104} height={94} /> : <Text color={COLOR[s.state]}>●</Text>}</Box>
+              <Box flexDirection="column" gap={0.4} flexGrow={1} flexShrink={1} minWidth={0}>
+                <Box gap={1} alignItems="center" justifyContent="space-between">
+                  <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" wrap="truncate-end">{called(s)}</Text></Box>
+                  <Box flexShrink={0} gap={0.5} alignItems="center" borderStyle="round" borderColor={`${ink}66`} backgroundColor={`${ink}26`} paddingX={0.8} paddingY={0}>
+                    {Svg && <Svg source={stateDot(s.state)} alt="" width={12} height={12} />}
+                    <Text size="caption" weight="semibold" color={COLOR[s.state]}>{NAME[s.state]}</Text>
+                  </Box>
+                </Box>
+                <Text size="caption" dimColor wrap="truncate-end">{[s.name && s.project, s.title].filter(Boolean).join(' · ')}</Text>
+                <Box gap={0.8} alignItems="center" borderStyle="round" borderColor={`${ink}40`} backgroundColor={`${ink}14`} paddingX={1} paddingY={0.3}>
+                  {Svg && s.state === 'working' && <Box flexShrink={0}><Svg source={TYPING} alt="" width={22} height={11} /></Box>}
+                  <Box flexShrink={1} minWidth={0}><Text size="footnote" maxLines={2}>{s.doing}</Text></Box>
+                </Box>
+                {s.step && (
+                  <Box flexDirection="column" gap={0.3}>
+                    <Box gap={0.4}>
+                      {Array.from({ length: Math.min(s.step.of, 12) }, (_, i) => { // one piece a step; a long plan shares them
+                        const step = s.step!, upTo = (step.at / step.of) * Math.min(step.of, 12)
+                        return <Box flexGrow={1} height={0.25} borderStyle="round" borderColor={i < upTo ? ink : `${INK.resting}40`} backgroundColor={i < upTo ? ink : `${INK.resting}40`} padding={0} />
+                      })}
+                    </Box>
+                    <Text size="caption" wrap="truncate-end" color={s.step.blocked ? 'warning' : undefined}>Step {s.step.at} of {s.step.of}: {s.step.blocked ? `blocked, ${s.step.blocked}` : s.step.name}</Text>
+                  </Box>
+                )}
+                {full !== null && (
+                  <Box gap={1} alignItems="center">
+                    <Text size="caption" dimColor>Context</Text>
+                    <Box flexGrow={1} height={0.25} backgroundColor={`${INK.resting}40`} overflow="hidden">
+                      <Box width={`${Math.min(100, full)}%`} height={0.25} backgroundColor={full >= 80 ? INK.failed : full >= 60 ? INK.needs : INK.done} />
+                    </Box>
+                    <Text size="caption" tabular color={full >= 80 ? 'error' : full >= 60 ? 'warning' : undefined}>{full}%</Text>
+                  </Box>
+                )}
+              </Box>
+            </Box>
+          )
+          const robot = s.link && s.id !== me
+            ? <Button key={`s:${s.id}`} plain label={`Open ${called(s)}: ${s.title}, ${NAME[s.state]}`} onPress={() => void openSession($, s)}>{card}</Button>
+            : <Box key={`s:${s.id}`} flexDirection="column">{card}</Box>
+          return (
+            <Box key={`r:${s.id}`} flexDirection="column" gap={0.6} borderStyle={s.id === me ? 'bold' : 'round'} borderColor={s.id === me ? 'text' : `${ink}59`} backgroundColor={`${ink}${s.id === me ? '1f' : '0f'}`} paddingX={1} paddingY={0.8}>
+              {s.id === me && <Box><Box borderStyle="round" borderColor="text" backgroundColor="text" paddingX={1} paddingY={0}><Text size="caption" weight="semibold" inverse>You are here</Text></Box></Box>}
+              {robot}
+              {s.reload.length > 0 && <Text color="warning" wrap="wrap">Type /reload-plugins {s.id === me ? 'here' : 'there'}: {s.reload.join(', ')} changed</Text>}
+              {s.helpers.map(sub => {
+                const small = art[artKey({ state: 'working', of: sub.type })]
+                return (
+                  <Box key={`h:${sub.id}`} gap={1} alignItems="center" paddingLeft={4}>
+                    {Svg && small ? <Svg source={small} alt="Small robot: working" width={44} height={40} /> : <Text color="suggestion">↳</Text>}
+                    <Text wrap="truncate-end">{sub.type}: {sub.task || sub.doing}</Text>
+                  </Box>
+                )
+              })}
+              {s.queue && (
+                <Box flexDirection="column">
+                  <Text wrap="wrap">Queue: {s.queue.current ? `#${s.queue.current} running, ` : ''}{s.queue.left} to go, {s.queue.done} done</Text>
+                  {s.queue.note && <Text color="warning" wrap="wrap">{s.queue.note}</Text>}
+                  <Box gap={1}>
+                    {s.queue.current && s.state !== 'working' && <Button key={`skip:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'skip' })}>Next task</Button>}
+                    <Button key={`stop:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'stop' })}>Stop the queue</Button>
+                  </Box>
+                </Box>
+              )}
+              {!s.queue && !s.asleep && mine.filter(t => t.status !== 'waiting').length > 1 && (
+                <Box><Button key={`run:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'run' })}>Run all {mine.filter(t => t.status !== 'waiting').length}, one by one</Button></Box>
+              )}
+              {mine.map(t => {
+                const go = t.now === 'todo' || t.now === 'waiting' ? 'Start' : 'Continue'
+                const busy = mine.some(x => LIVE.includes(x.now)) // one at a time
+                return (
+                  <Box key={`m:${t.num}`} flexDirection="column">
+                    {todo(t, null, <Box gap={1} alignItems="center">{t.now === 'asks' || t.now === 'finished' || (t.now === 'waiting' && t.why) // the answer is in its session
+                      ? s.link && s.id !== me && <Button key={`see:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`Open the session of #${t.num}`} onPress={() => void openSession($, s)}>Open</Button>
+                      : !s.asleep && !s.queue && !busy
+                      ? <Button key={`go:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`${go} #${t.num}`} onPress={() => void (tight ? update($, startingAtom, () => t.num) : decide($, 'start', { task: t.num }))}>{go}</Button>
+                      : null}{remove(t)}</Box>)}
+                    {sure(t)}
+                    {tight && starting === t.num && !s.asleep && !busy && (
+                      <Box flexDirection="column" paddingLeft={2}>
+                        <Text color="warning" wrap="wrap">Your {tight.name} limit is {Math.round(tight.pct)}% used and resets {clock(Date.parse(tight.resetsAt), now)}.</Text>
+                        <Box gap={1}>
+                          <Button key={`yes:${t.num}`} onPress={() => void (async () => {
+                            await update($, startingAtom, () => null)
+                            await decide($, 'start', { task: t.num })
+                          })()}>Start anyway</Button>
+                          <Button key={`no:${t.num}`} onPress={() => void update($, startingAtom, () => null)}>Not now</Button>
+                        </Box>
+                      </Box>
+                    )}
+                  </Box>
+                )
+              })}
+              {s.pr && <Box gap={1} flexWrap="wrap" alignItems="center"><Link href={s.pr.url} label={`PR ${s.pr.number}`} /><Text color={TONE[s.pr.tone]}>{s.pr.text}</Text></Box>}
+              {s.branch && <Text size="caption" mono dimColor wrap="truncate-end">{s.branch}</Text>}
+              {Input && naming === s.key
+                ? <Input key={`name:${s.key}`} autoFocus value={s.name ?? ''} placeholder="Name, or empty for none" submitLabel="save" onSubmit={name => void (async () => {
+                    await update($, namingAtom, () => null)
+                    await decide($, 'name', { robot: s.key, name })
+                  })()} />
+                : closing === s.key
+                  ? <Box flexDirection="column">
+                      <Text wrap="wrap">Close it? It moves to Archived in the app. If it has a worktree of its own, that folder goes too.</Text>
+                      <Box gap={1}>
+                        <Button key={`close:${s.key}`} onPress={() => void (async () => {
+                          await update($, closingAtom, () => null)
+                          if (await closeSession($, s) && s.name) await decide($, 'name', { robot: s.key, name: '' }) // else its robot would stay, asleep
+                        })()}>Close it</Button>
+                        <Button key={`keep:${s.key}`} onPress={() => void update($, closingAtom, () => null)}>Keep</Button>
+                      </Box>
+                    </Box>
+                  : reviewing === s.key
+                  ? <Box flexDirection="column" gap={0.4}>
+                      <Text wrap="wrap">What should it look for in {s.project}? It adds up to 10 to-dos and changes no code.</Text>
+                      <Box gap={1} flexWrap="wrap">
+                        {REVIEWS.map(([angle, name]) => <Button key={`look:${angle}`} onPress={() => void (async () => {
+                          await update($, reviewingAtom, () => null)
+                          await update($, projectAtom, () => s.project) // where they will show
+                          await decide($, 'review', { robot: s.key, angle })
+                        })()}>{name}</Button>)}
+                        <Button key="look:not" plain dimColor onPress={() => void update($, reviewingAtom, () => null)}>Not now</Button>
+                      </Box>
+                    </Box>
+                  : <Box gap={1} alignItems="center">
+                      {!s.asleep && !s.queue && s.state !== 'working' && s.state !== 'needs' && !['general', 'scratch', 'unknown'].includes(s.project) && <Button key={`review:${s.key}`} label={`Review ${s.project}`} onPress={() => void update($, reviewingAtom, () => s.key)}>Review</Button>}
+                      {Input && <Button key={`rename:${s.key}`} plain dimColor onPress={() => void update($, namingAtom, () => s.key)}>{s.name ? 'Rename' : 'Give it a name'}</Button>}
+                      {s.link && s.id !== me && s.state !== 'working' && s.state !== 'needs' && <Button key={`ask:${s.key}`} plain dimColor onPress={() => void update($, closingAtom, () => s.key)}>Close</Button>}
+                      {rests && <Button key={`less:${s.key}`} plain dimColor onPress={() => void update($, openAtom, keys => keys.filter(k => k !== s.key))}>Less</Button>}
+                    </Box>}
+            </Box>
+          )
+        })}
+        <Box flexDirection="column">
+          <Button key="new" onPress={() => void update($, openingAtom, is => !is)}>{opening ? 'No new session' : 'New session'}</Button>
+          {opening && Select && view.folders.length > 0 && <Select key="folder" label="In" options={view.folders.map(f => ({ value: f, label: f.split('/').pop() ?? f }))} onSelect={startIn} />}
+          {opening && Input && <Input key="project" placeholder="Or a new project: its name" submitLabel="make" onSubmit={name => void (async () => {
+            await update($, openingAtom, () => false)
+            await decide($, 'project', { name })
+          })()} />}
+          {opening && Input && <Input key="path" placeholder="Or a full path, like C:/work/app" submitLabel="open" onSubmit={startIn} />}
+        </Box>
+        {projects.length > 0 && (
+          <Box flexDirection="column" gap={0.3}>
+            <Text size="heading" weight="semibold">To-dos</Text>
+            <Box gap={1} flexWrap="wrap">
+              {projects.map(p => (
+                <Button key={`p:${p}`} variant={p === project ? 'primary' : 'secondary'} onPress={() => void (async () => {
+                  await update($, showAllAtom, () => false)
+                  await update($, projectAtom, open => (open === p ? null : p))
+                })()}>{`${p} ${ready.filter(t => t.project === p).length}`}</Button>
+              ))}
+            </Box>
+            {(showAll ? list : list.slice(0, FEW)).map(t => {
+              const owner = view.sessions.find(s => s.key === t.robot)
+              const team = view.sessions.filter(s => s.project.toLowerCase() === t.project.toLowerCase()) // the server refuses the others
+              const folder = view.folders.find(f => f.split('/').pop()?.toLowerCase() === t.project.toLowerCase())
+              return (
+                <Box key={`t:${t.num}`} flexDirection="column">
+                  <Button key={`give:${t.num}`} plain label={`#${t.num} ${t.title}`} onPress={() => void update($, givingAtom, n => (n === t.num ? null : t.num))}>
+                    {todo(t, owner ? called(owner) : null, null)}
+                  </Button>
+                  {giving === t.num && (
+                    <Box gap={1} flexWrap="wrap" paddingLeft={2}>
+                      {team.length > 0
+                        ? <Text dimColor>Give to</Text>
+                        : folder
+                          ? <Button key={`in:${t.num}`} onPress={() => startIn(folder)}>New session in {t.project}</Button>
+                          : <Text color="warning" wrap="wrap">The projects folder has no {t.project}, so no robot can take it.</Text>}
+                      {team.filter(s => s.key !== t.robot).map(s => (
+                        <Button key={`to:${s.key}`} onPress={() => void (async () => {
+                          await update($, givingAtom, () => null)
+                          await decide($, 'assign', { task: t.num, robot: s.key })
+                        })()}>{called(s)}</Button>
+                      ))}
+                      {t.robot && <Button key="to:nobody" onPress={() => void (async () => {
+                        await update($, givingAtom, () => null)
+                        await decide($, 'assign', { task: t.num, robot: null })
+                      })()}>Take back</Button>}
+                      {remove(t, 'Remove')}
+                    </Box>
+                  )}
+                  {giving === t.num && sure(t)}
+                </Box>
+              )
+            })}
+            {list.length > FEW && <Button key="all" plain dimColor onPress={() => void update($, showAllAtom, all => !all)}>{showAll ? 'Show fewer' : `Show all ${list.length}`}</Button>}
+          </Box>
+        )}
+        <Box flexDirection="column">
+          <Text dimColor>Today {short(view.today)} tokens written</Text>
+          {plan.map(([n, w]) => w && (
+            <Text wrap="wrap" dimColor={!w.runsOutAt} color={w.runsOutAt ? 'warning' : undefined}>
+              {n} {Math.round(w.pct)}%, {w.runsOutAt ? `at this pace it runs out ${clock(w.runsOutAt, now)}, resets` : 'resets'} {clock(Date.parse(w.resetsAt), now)}
+            </Text>
+          ))}
+        </Box>
+        <Box gap={1} flexWrap="wrap">
+          <Button key="sound" onPress={() => void setSound($, !view.sound)}>{view.sound ? 'Sound: on' : 'Sound: off'}</Button>
+          <Button key="page" onPress={() => void openDashboard($)}>Open the dashboard</Button></Box>
+      </Box>
+      </Box>
+    )
+  })
+}

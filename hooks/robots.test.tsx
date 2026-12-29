@@ -1,0 +1,426 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const PANE = { plugin: 'robots', component: 'Pane', requestId: 'robots', props: { title: 'Robots', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
+const one = { id: 'me', reload: [], context: null, queue: null, key: 'local_me', name: 'mod-developer', asleep: false, helpers: [{ id: 'h1', type: 'reviewer', task: 'Check the diff', doing: 'Read x' }], title: 'Build the mod', project: 'web-shop', state: 'working', doing: 'Run the tests', link: 'claude://a', step: { at: 3, of: 5, name: 'Build it', blocked: null } }
+const VIEW = {
+  sessions: [
+    { id: 'other', reload: ['tasks-mod', 'robots'], context: 82.4, queue: null, key: 'local_other', name: null, asleep: false, helpers: [], title: 'Late orders', project: 'bakery', state: 'needs', doing: 'Needs your OK: Push the branch', link: 'claude://b', branch: 'feat/orders', pr: { number: 79, url: 'https://github.com/o/r/pull/79', tone: 'critical', text: 'CI failed: Tests' } },
+    one,
+    { id: 'term', reload: [], context: null, queue: null, key: 'term', name: null, asleep: false, helpers: [], title: 'Plan', project: 'cluster', state: 'resting', doing: 'Resting', link: null },
+    { id: 'zz', reload: [], context: null, queue: null, key: 'local_zz', name: 'Sleeper', asleep: true, helpers: [], title: 'Old', project: 'blog', state: 'resting', doing: 'Asleep. Click to go on', link: 'claude://z' },
+  ],
+  tasks: [
+    { num: 233, project: 'web-shop', title: 'Review the guide', status: 'waiting', robot: null },
+    ...[1, 2, 3, 4, 5, 6].map(n => ({ num: n, project: 'web-shop', title: `Task ${n}`, status: 'todo', robot: n === 1 ? 'local_other' : null })),
+    { num: 20, project: 'sudoku', title: 'Hints', status: 'todo', robot: null },
+    { num: 21, project: 'gone', title: 'Lost', status: 'todo', robot: null },
+    { num: 9, project: 'bakery', title: 'Orders', status: 'doing', robot: 'local_zz' },
+  ],
+  folders: ['C:/projects', 'C:/projects/blog', 'C:/projects/sudoku'],
+  today: 123456,
+  sound: false,
+  limits: { five: { pct: 62.4, resetsAt: '2026-12-29T00:30:00Z', runsOutAt: Date.parse('2026-12-28T23:00:00Z') }, week: { pct: 49, resetsAt: '2027-01-01T20:00:00Z' } },
+}
+const LIMITS = [{ kind: 'five_hour', percentUsed: 12.4, resetsAt: '2026-12-29T00:30:00Z' }]
+
+/** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
+function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
+  const clock = mock.clock(on)
+  on('session.root', () => ({ value: 'C:\\Users\\me' }))
+  on('fs.exists', () => ({ value: true }))
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], toasts: [] as string[] }
+  on('command.register', () => ({ value: { command: 'robots' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
+  on('prompt.submit', (_: any, e: any) => { sent.prompts.push(e.text); return { text: e.text } })
+  on('mcp.call', (_: any, e: any) => { sent.closed.push(e); return { value: { content: [{ type: 'text', text: sent.refuse ? 'It is still working.' : 'Archived.' }], isError: sent.refuse } } })
+  on('tool.register', () => ({ value: { tool: 'mcp__robots__queue_task' } }))
+  on('session.id', () => ({ value: 'me' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
+  on('http.fetch', (_: any, e: any) => {
+    if (!isUp()) throw new Error('refused')
+    const reply = (text: string, status = 200) => ({ value: { status, ok: status < 300, headers: {}, text } })
+    if (e.url.endsWith('/api/report')) { sent.reports.push({ ...JSON.parse(e.init.body), mod: e.init.headers['x-robots-mod'] }); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, alerts: alerts(), prompt: prompt() })) }
+    if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
+    if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
+    sent.opened.push(e.url)
+    return reply('', 204)
+  })
+  return { clock, sent }
+}
+const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+test('the pane shows every session, and a press opens that one', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await clock.advance(3000)
+    await clock.advance(3000)
+    expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Needs your OK: Push the branch' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /You are here/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Today 123K tokens written/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /5 hours 62%, at this pace it runs out .*\d\d:\d\d, resets/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Week 49%, resets .*\d\d:\d\d/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Step 3 of 5: Build it/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'CI failed: Tests' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'feat/orders' })).toBeDefined()
+    expect(await ui.find({ type: 'Link' })).toBeDefined()
+    await ui.press({ key: 'sound' })
+    expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/sound')
+    if (surface === 'desktop') expect(await ui.find({ type: 'Svg' })).toBeDefined()
+    expect(await ui.find({ key: 's:term', type: 'Button' })).toBeUndefined() // a terminal session has no link
+    expect(await ui.find({ key: 's:me', type: 'Button' })).toBeUndefined()
+    await ui.press({ key: 's:other' })
+    expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/open?id=other')
+    await ui.unmount()
+  }
+  expect(sent.reports[0].mod).toBe('1')
+  expect(sent.reports[0].limits.five.pct).toBe(12.4)
+})
+
+test('a robot gets a name, shows its helpers, and stays when it sleeps', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: 'reviewer: Check the diff' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Sleeper/ })).toBeDefined()
+  await ui.press({ key: 'rename:local_other' })
+  await ui.input({ key: 'name:local_other', text: 'Memi' })
+  expect(sent.decided).toEqual([['name', { robot: 'local_other', name: 'Memi' }]])
+  expect(await ui.find({ key: 'name:local_other' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('to-dos open per project, are given to a robot, and start there', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'give:2' })).toBeUndefined() // closed at first
+  await ui.press({ key: 'p:web-shop' })
+  expect(await ui.find({ key: 'give:5' })).toBeDefined()
+  expect(await ui.find({ key: 'give:6' })).toBeUndefined()
+  expect(await ui.find({ key: 'give:233' })).toBeUndefined() // waits for someone else
+  await ui.press({ key: 'all' })
+  expect(await ui.find({ key: 'give:6' })).toBeDefined()
+  await ui.press({ key: 'give:2' })
+  for (const key of ['to:local_other', 'to:term', 'to:local_zz']) expect(await ui.find({ key })).toBeUndefined() // other projects
+  await ui.press({ key: 'to:local_me' })
+  await ui.press({ key: 'give:1' })
+  await ui.press({ key: 'to:nobody' })
+  await ui.press({ key: 'go:1' })
+  expect(sent.decided).toEqual([['assign', { task: 2, robot: 'local_me' }], ['assign', { task: 1, robot: null }], ['start', { task: 1 }]])
+  expect(await ui.find({ key: 'go:9' })).toBeUndefined() // its robot sleeps
+  await ui.press({ key: 'p:web-shop' })
+  expect(await ui.find({ key: 'give:2' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a started to-do says what its robot does, and Start is gone meanwhile', async ($, on) => {
+  let now: string | undefined
+  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
+    tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, robot: 'local_other', now: t.num === 1 ? now : 'todo' })) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const [state, says, canStart] of [[undefined, 'To do', true], ['sent', 'Starting…', false], ['working', 'Working on it', false], ['needs', 'Needs you', false], ['paused', 'Stopped, your turn', true], ['failed', 'Stopped on an error', true], ['doing', 'In progress', true]] as const) {
+    now = state
+    await clock.advance(6000)
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    for (const key of ['go:1', 'go:2']) expect(!!(await ui.find({ key }))).toBe(canStart) // a busy robot starts nothing else
+  }
+  await ui.unmount()
+})
+
+test('a to-do says why its robot stopped, and points to the session instead of Continue', async ($, on) => {
+  let now = 'waiting', why: string | null = 'the macOS check'
+  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
+    tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, robot: 'local_other', now: t.num === 1 ? now : 'todo', why: t.num === 1 ? why : null })) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const [state, reason, says] of [['waiting', 'the macOS check', 'Waiting'], ['asks', 'Which colour?', 'Needs your answer'], ['finished', null, 'Finished, have a look']] as const) {
+    now = state; why = reason
+    await clock.advance(6000)
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    if (reason) expect(await ui.find({ type: 'Text', text: reason })).toBeDefined()
+    expect(await ui.find({ key: 'see:1' })).toBeDefined()
+    expect(await ui.find({ key: 'go:1' })).toBeUndefined()
+    expect(await ui.find({ key: 'go:2' })).toBeDefined() // it is free for another one meanwhile
+  }
+  await ui.unmount()
+})
+
+test('a to-do shows its labels and goes off the board only after a second press', async ($, on) => {
+  const board = { version: 1, tasks: [{ id: 'a', num: 1, title: 'Task 1', extra: 'kept' }, { id: 'b', num: 2, title: 'Task 2' }] }
+  const written: string[] = []
+  on('fs.read', () => ({ value: written.at(-1) ?? JSON.stringify(board) }))
+  on('fs.write', (_: any, e: any) => { written.push(e.text ?? e.content ?? e.data); return { value: undefined } })
+  let now = 'todo'
+  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, now: t.num === 1 ? now : t.status, priority: t.num === 1 ? 'high' : null, impact: t.num === 1 ? 'low' : null })) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: 'High priority' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Low impact' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Medium priority' })).toBeUndefined()
+  await ui.press({ key: 'del:1' })
+  await ui.press({ key: 'stay:1' })
+  expect(await ui.find({ key: 'gone:1' })).toBeUndefined()
+  await ui.press({ key: 'del:1' })
+  expect(written).toEqual([])
+  await ui.press({ key: 'gone:1' })
+  expect(JSON.parse(written[0]!)).toEqual({ version: 1, tasks: [{ id: 'b', num: 2, title: 'Task 2' }] })
+  await ui.press({ key: 'p:web-shop' }) // one nobody has: from the list
+  await ui.press({ key: 'give:2' })
+  await ui.press({ key: 'del:2' })
+  await ui.press({ key: 'gone:2' })
+  expect(JSON.parse(written[1]!).tasks).toEqual([])
+  now = 'working'
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'del:1' })).toBeUndefined() // not while its robot is on it
+  await ui.unmount()
+})
+
+test('Review asks what to look for, and only a free robot of a project has it', async ($, on) => {
+  let state = 'resting', project = 'web-shop'
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, state, project } : s)) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'review:local_me' })
+  await ui.press({ key: 'look:security' })
+  expect(sent.decided).toEqual([['review', { robot: 'local_me', angle: 'security' }]])
+  expect(await ui.find({ key: 'give:2' })).toBeDefined() // the project's to-dos are open for the finds
+  for (const [s, p] of [['working', 'web-shop'], ['needs', 'web-shop'], ['resting', 'general']]) {
+    state = s!; project = p!
+    await clock.advance(6000)
+    expect(await ui.find({ key: 'review:local_me' })).toBeUndefined()
+  }
+  await ui.unmount()
+})
+
+test('an outdated session is named, and typing /reload-plugins is remembered', async ($, on) => {
+  const { clock, sent } = world(on)
+  on('command.run', () => ({ text: 'Reloaded' }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: '1 of 3 sessions need /reload-plugins' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Type /reload-plugins there: tasks-mod, robots changed' })).toBeDefined()
+  const first = sent.reports.at(-1).loadedAt
+  await $.command.run({ command: 'reload-plugins' } as any)
+  await clock.advance(6000)
+  expect(sent.reports.at(-1).loadedAt).toBe(first + 6000)
+  await ui.unmount()
+})
+
+test('resting robots take one line until you open them', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /^Asleep · 1 to-do$/ })).toBeDefined()
+  expect(await ui.find({ key: 'm:9' })).toBeUndefined()
+  expect(await ui.find({ key: 'more:local_other' })).toBeUndefined() // it needs you
+  await ui.press({ key: 's:zz' })
+  expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/open?id=zz')
+  await ui.press({ key: 'more:local_zz' })
+  expect(await ui.find({ key: 'rename:local_zz' })).toBeDefined()
+  await ui.press({ key: 'less:local_zz' })
+  expect(await ui.find({ key: 'rename:local_zz' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the context shows where it is known, and this session tells its own', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(sent.reports[0].context).toBe(41)
+  expect(await ui.find({ type: 'Text', text: '82%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0%' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const pct of [79.9, 80]) test(`Start at ${pct}% of the 5 hours`, async ($, on) => {
+  const { clock, sent } = world(on, () => true, () => [], () => null, pct)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'go:1' })
+  if (pct >= 80) {
+    expect(sent.decided).toEqual([])
+    expect(await ui.find({ type: 'Text', text: /^Your 5-hour limit is 80% used and resets .*\d\d:\d\d\.$/ })).toBeDefined()
+    await ui.press({ key: 'no:1' })
+    expect(await ui.find({ key: 'yes:1' })).toBeUndefined()
+    await ui.press({ key: 'go:1' })
+    await ui.press({ key: 'yes:1' })
+  }
+  expect(sent.decided).toEqual([['start', { task: 1 }]])
+  await ui.unmount()
+})
+
+test('a robot with several to-dos runs them as a queue', async ($, on) => {
+  let queue: any = null
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
+    tasks: v.tasks.map((t: any) => (t.num < 4 ? { ...t, robot: 'local_other' } : t)),
+    sessions: v.sessions.map((s: any) => (s.id === 'other' ? { ...s, state: 'resting', queue } : s)) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'more:local_other' })
+  await ui.press({ key: 'run:local_other' })
+  expect(sent.decided).toEqual([['queue', { robot: 'local_other', action: 'run' }]])
+  expect(await ui.find({ key: 'run:local_zz' })).toBeUndefined()
+  await ui.press({ key: 'less:local_other' })
+  queue = { current: 1, left: 2, done: 0, note: 'Which colour?' }
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: 'Queue: #1 running, 2 to go, 0 done' })).toBeDefined() // a queue keeps its robot in full
+  expect(await ui.find({ type: 'Text', text: 'Which colour?' })).toBeDefined()
+  expect(await ui.find({ key: 'go:1' })).toBeUndefined()
+  await ui.press({ key: 'skip:local_other' })
+  await ui.press({ key: 'stop:local_other' })
+  expect(sent.decided.slice(1).map(d => d[1].action)).toEqual(['skip', 'stop'])
+  await ui.unmount()
+})
+
+test('the session tells the queue how its task ended', async ($, on) => {
+  const { sent } = world(on)
+  await start($)
+  const call = (input: object) => $.tool.call({ tool: 'mcp__robots__queue_task', ...input } as any)
+  await call({ outcome: 'needs_you', note: 'Which colour?' })
+  await call({ outcome: 'finished' })
+  expect((await call({ outcome: 'great' }) as any).deny).toBeDefined()
+  expect((await $.tool.call({ tool: 'mcp__robots__new_project', name: 'bread-shop', brief: 'Go' } as any) as any).result).toBeDefined()
+  expect(sent.decided.pop()).toEqual(['project', { name: 'bread-shop', brief: 'Go' }])
+  expect(sent.decided).toEqual([['outcome', { session: 'me', outcome: 'needs_you', note: 'Which colour?' }], ['outcome', { session: 'me', outcome: 'finished' }]])
+})
+
+test('a session closes after a second press, and a refusal keeps its robot', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'more:local_zz' })
+  await ui.press({ key: 'more:term' })
+  for (const key of ['ask:local_me', 'ask:local_other', 'ask:term']) expect(await ui.find({ key })).toBeUndefined() // this one, one that waits for you, one in a terminal
+  await ui.press({ key: 'ask:local_zz' })
+  await ui.press({ key: 'keep:local_zz' })
+  expect(sent.closed.length).toBe(0)
+  sent.refuse = true
+  await ui.press({ key: 'ask:local_zz' })
+  await ui.press({ key: 'close:local_zz' })
+  expect(sent.toasts.at(-1)).toBe('It is still working.')
+  expect(sent.decided).toEqual([])
+  sent.refuse = false
+  await ui.press({ key: 'ask:local_zz' })
+  await ui.press({ key: 'close:local_zz' })
+  expect(JSON.stringify(sent.closed.at(-1))).toContain('"session_id":"local_zz"')
+  expect(sent.decided).toEqual([['name', { robot: 'local_zz', name: '' }]])
+  await ui.unmount()
+})
+
+test('a new session opens in a picked or typed folder', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'folder' })).toBeUndefined()
+  await ui.press({ key: 'new' })
+  await ui.select({ key: 'folder', value: 'C:/projects/blog' })
+  expect(await ui.find({ key: 'folder' })).toBeUndefined()
+  await ui.press({ key: 'new' })
+  await ui.input({ key: 'path', text: 'D:/x' })
+  await ui.press({ key: 'new' })
+  await ui.input({ key: 'project', text: 'Bread shop' })
+  await ui.press({ key: 'p:sudoku' })
+  await ui.press({ key: 'give:20' })
+  await ui.press({ key: 'in:20' })
+  expect(sent.decided).toEqual([['new', { folder: 'C:/projects/blog' }], ['new', { folder: 'D:/x' }], ['project', { name: 'Bread shop' }], ['new', { folder: 'C:/projects/sudoku' }]])
+  await ui.press({ key: 'p:gone' })
+  await ui.press({ key: 'give:21' })
+  expect(await ui.find({ type: 'Text', text: /^The projects folder has no gone/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a started task becomes a prompt here, once', async ($, on) => {
+  let prompt: string | null = null
+  const { clock, sent } = world(on, () => true, () => [], () => { const p = prompt; prompt = null; return p })
+  await start($)
+  await clock.advance(3000)
+  prompt = 'Work on task #1'
+  await clock.advance(9000)
+  expect(sent.prompts).toEqual(['Work on task #1'])
+})
+
+test('an alert shows once, not for this session and not for what happened before', async ($, on) => {
+  let alerts: any[] = [{ id: 5, kind: 'done', session: 'other', text: 'old' }]
+  const { clock, sent } = world(on, () => true, () => alerts)
+  on('fs.read', () => ({ value: '[]' }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 2, mtimeMs: 1, isLink: false } }))
+  await start($)
+  await clock.advance(3000)
+  alerts = [...alerts, { id: 6, kind: 'needs', session: 'other', text: 'bakery needs you' }, { id: 7, kind: 'done', session: 'me', text: 'mine' }]
+  await clock.advance(9000)
+  expect(sent.toasts).toEqual(['bakery needs you'])
+  alerts = []
+  await clock.advance(3000)
+  alerts = [{ id: 8, kind: 'limit', session: null, text: 'limit' }]
+  await clock.advance(6000)
+  expect(sent.toasts).toEqual(['bakery needs you', 'limit'])
+})
+
+test('a permission wait is reported until the call runs or is refused', async ($, on) => {
+  const { clock, sent } = world(on)
+  let answer = (_: boolean) => {}
+  on('classic.PermissionRequest', () => ({}))
+  on('tool.call', async (_: any, e: any) => {
+    await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: e.command } } as any)
+    const yes = await new Promise<boolean>(r => { answer = r })
+    return yes ? { result: {} } : { deny: 'no' }
+  })
+  await start($)
+  const last = () => sent.reports[sent.reports.length - 1]
+  for (const yes of [true, false]) {
+    const call = $.tool.call({ tool: 'Bash', command: 'git push' } as any)
+    await clock.advance(3000)
+    expect(last().waiting).toEqual(['Bash'])
+    answer(yes)
+    await call
+    await clock.advance(3000)
+    expect(last().waiting).toEqual([])
+  }
+})
+
+test('another call of the same tool does not end the wait', async ($, on) => {
+  const { clock, sent } = world(on)
+  on('classic.PermissionRequest', () => ({}))
+  on('tool.call', () => ({ result: {} }))
+  await start($)
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } } as any)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
+  await clock.advance(3000)
+  expect(sent.reports[sent.reports.length - 1].waiting).toEqual(['Bash'])
+})
+
+test('a stopped server is started once a minute, and only when the pane is drawn', async ($, on) => {
+  let isUp = false
+  const { clock, sent } = world(on, () => isUp)
+  await start($)
+  await clock.advance(9000)
+  expect(sent.runs.length).toBe(0)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(30_000)
+  expect(sent.runs.length).toBe(1)
+  expect(sent.runs[0]!.join(' ')).toMatch(/server\.mjs/)
+  expect(await ui.find({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
+  isUp = true
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  await ui.unmount()
+})

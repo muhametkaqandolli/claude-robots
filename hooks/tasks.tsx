@@ -1,0 +1,508 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
+import {
+  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects,
+  diffEffects, findTask, fmtDay, homeProject, inProject, labels, lane, nextUp, parseBoard, parseQuick, pickProject,
+  projects, serialize, updateTask,
+} from './board'
+import type { TaskPatch } from './board'
+import { readPlace } from './place'
+import type { Place } from './place'
+
+const PANE = 'tasks'
+/** Where the board's file is; known from the session's start on. */
+let place: Place | null = null
+const DONE_SHOWN = 6
+
+const tasksAtom = atom({ plugin: 'robots', key: 'tasks' } as const, [])
+const projectAtom = atom({ plugin: 'robots', key: 'boardProject' } as const, null)
+const homeAtom = atom({ plugin: 'robots', key: 'home' } as const, null)
+const selectedAtom = atom({ plugin: 'robots', key: 'selected' } as const, null)
+const armedAtom = atom({ plugin: 'robots', key: 'armed' } as const, null)
+const filterAtom = atom({ plugin: 'robots', key: 'filter' } as const, 'all')
+const showAllAtom = atom({ plugin: 'robots', key: 'showAllDone' } as const, false)
+const effectsAtom = atom({ plugin: 'robots', key: 'effects' } as const, [])
+const frameAtom = atom({ plugin: 'robots', key: 'frame' } as const, 0)
+const shownAtom = atom({ plugin: 'robots', key: 'shown' } as const, 0)
+const addKeyAtom = atom({ plugin: 'robots', key: 'addKey' } as const, 0)
+
+const COLOR: Record<BoardStatus, string> = { todo: 'text', doing: 'suggestion', waiting: 'warning', done: 'success' }
+const KIND_COLOR: Record<BoardKind, string> = { feature: 'claude', fix: 'error', question: 'merged', setup: 'remember' }
+const KIND_NAME: Record<BoardKind, string> = { feature: 'Feature', fix: 'Fix', question: 'Question', setup: 'Setup' }
+const GLYPH: Record<BoardStatus, string> = { todo: '○', doing: '◐', waiting: '◌', done: '✓' }
+const MOVE: Record<BoardStatus, string> = { todo: '○ To do', doing: '▶ Start', waiting: '◌ Waiting', done: '✓ Done' }
+const EMPTY: Record<BoardStatus, string> = {
+  todo: 'Nothing planned.',
+  doing: 'Nothing in progress. Open a task and press Start.',
+  waiting: 'Nothing blocked on anyone.',
+  done: 'Nothing done yet.',
+}
+const SPARK = ['✦', '✧', '✶', '✷', '✸', '★', '✸', '✷']
+const SPIN = ['◐', '◓', '◑', '◒']
+
+const rules = (home: string | null) => ({
+  id: 'robots:board',
+  scope: 'session',
+  text: [
+    'Task board: the robots mod shows the Tasks pane, one board per project, each named after its folder in the projects folder.',
+    home
+      ? `This session's project is ${home}: a new task goes there unless task_add names another project.`
+      : 'This session did not start in a project folder: name the project with each task_add, else the task goes to "general".',
+    'Keep the board current, in the same turn as the work, for every project that already has tasks on it and any the user asks to track:',
+    '- add a task (mcp__robots__task_add) for each new feature, fix, question or setup step the user asks for or that gets put off, with its priority and impact;',
+    '- move it to doing when you start it, and to done with ref = the commit hash once it is pushed and CI is green, or committed where there is no remote (mcp__robots__task_update);',
+    '- move it to waiting when it is blocked on someone else.',
+    'Read the board (mcp__robots__board) before suggesting what to do next.',
+  ].join('\n'),
+} as const)
+
+const TOOLS = [
+  {
+    name: 'board',
+    description: 'Reads the task board, project by project (each folder in the projects folder that has tasks): To do, Doing, Waiting and Done, each task with its number (#12). Numbers are unique across projects. Read it before suggesting what to work on next.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Only this project, e.g. web-shop; every project when left out' },
+        status: { type: 'string', enum: [...STATUSES], description: 'Only this lane' },
+      },
+    },
+    isDeferred: false,
+  },
+  {
+    name: 'task_add',
+    description: 'Adds a task to the board, by default to To do, in the project of the folder the session started in. Use it for every new feature, fix, question or setup step the user asks for or that gets put off.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short and plain, e.g. "Export the orders as CSV"' },
+        project: { type: 'string', description: 'The project it is for, as its folder is named (web-shop). Left out: the project of the session\'s folder, else general' },
+        note: { type: 'string', description: 'Detail worth keeping: why, what it needs' },
+        kind: { type: 'string', enum: [...KINDS], description: 'feature, fix, question (for someone to answer) or setup (a step on a machine)' },
+        status: { type: 'string', enum: [...STATUSES] },
+        priority: { type: 'string', enum: [...LEVELS], description: 'How soon it should be done' },
+        impact: { type: 'string', enum: [...LEVELS], description: 'How much it changes for the people it is for' },
+        ref: { type: 'string', description: 'A commit hash, an issue or a source ("review: bugs")' },
+      },
+      required: ['title'],
+    },
+    isDeferred: false,
+  },
+  {
+    name: 'task_update',
+    description: 'Moves or edits a task on the board: status doing when work starts, done with ref = the commit hash once pushed and CI is green, waiting when blocked on someone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The task number as the board lists it, e.g. 12' },
+        status: { type: 'string', enum: [...STATUSES] },
+        priority: { type: 'string', enum: [...LEVELS], description: 'How soon it should be done' },
+        impact: { type: 'string', enum: [...LEVELS], description: 'How much it changes for the people it is for' },
+        project: { type: 'string', description: 'Move it to this project, e.g. web-shop' },
+        title: { type: 'string' },
+        note: { type: 'string' },
+        kind: { type: 'string', enum: [...KINDS] },
+        ref: { type: 'string' },
+      },
+      required: ['id'],
+    },
+    isDeferred: false,
+  },
+  {
+    name: 'task_delete',
+    description: 'Removes a task from the board. Only when the user asks, or for a duplicate.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The task number, e.g. 12' } }, required: ['id'] },
+    isDeferred: false,
+  },
+] as const
+
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+const asStatus = (v: unknown) => (STATUSES.includes(v as BoardStatus) ? (v as BoardStatus) : undefined)
+const asKind = (v: unknown) => (KINDS.includes(v as BoardKind) ? (v as BoardKind) : undefined)
+const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, Math.max(1, n - 1)).join('') + '…')
+
+let lastMtime = 0
+let writing: Promise<unknown> = Promise.resolve()
+let ticker: { cancel: () => void } | undefined
+let ticks = 0
+let busy = false
+
+async function today($: EngineInterface) {
+  return dayOf(await $.clock.now())
+}
+
+async function boardFile($: EngineInterface) {
+  place ??= await readPlace($)
+  return place.board
+}
+
+async function readFile($: EngineInterface): Promise<BoardTask[]> {
+  const FILE = await boardFile($)
+  if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]))
+  const text = String(await $.fs.read(FILE))
+  lastMtime = (await $.fs.stat(FILE)).mtimeMs
+  return parseBoard(text)
+}
+
+/** The project the pane shows, that project's tasks, and the projects to switch between. */
+async function current($: EngineInterface, all: readonly BoardTask[]) {
+  const home = await read($, homeAtom)
+  const project = pickProject(all, await read($, projectAtom), home)
+  return { project, tasks: inProject(all, project), names: projects(all, home) }
+}
+
+async function statusLine($: EngineInterface, all: readonly BoardTask[]) {
+  const { project, tasks } = await current($, all)
+  const c = counts(tasks)
+  const next = nextUp(tasks)
+  $.ui.status(`${project} ✓ ${c.done}/${tasks.length} done · ◐ ${c.doing} doing · ◌ ${c.waiting} waiting${next ? ` · next: #${next.num} ${cut(next.title, 48)}` : ''}`)
+}
+
+async function choose($: EngineInterface, project: string) {
+  await update($, projectAtom, () => project)
+  await update($, selectedAtom, () => null)
+  await update($, armedAtom, () => null)
+  await statusLine($, await read($, tasksAtom))
+  kick($)
+}
+
+async function show($: EngineInterface, next: BoardTask[], quiet = false) {
+  const prev = await read($, tasksAtom)
+  const now = await $.clock.now()
+  const fresh = quiet ? [] : diffEffects(prev, next, now)
+  await update($, tasksAtom, () => next)
+  if (fresh.length) {
+    await update($, effectsAtom, list => [...list.filter(x => x.until > now && !fresh.some(f => f.id === x.id)), ...fresh])
+    for (const f of fresh) {
+      const t = next.find(x => x.id === f.id)
+      if (t && f.kind === 'done') $.ui.toast(`✓ Done: #${t.num} ${t.title}`)
+    }
+  }
+  await statusLine($, next)
+  kick($)
+}
+
+/** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time. */
+function mutate($: EngineInterface, fn: (tasks: BoardTask[]) => BoardTask[]): Promise<BoardTask[]> {
+  const run = writing.then(async () => {
+    const FILE = await boardFile($)
+    const next = fn(await readFile($))
+    await $.fs.write(FILE, serialize(next))
+    lastMtime = (await $.fs.stat(FILE)).mtimeMs
+    await show($, next)
+    return next
+  })
+  writing = run.catch(() => undefined)
+  return run
+}
+
+async function poll($: EngineInterface) {
+  try {
+    const FILE = await boardFile($)
+    const stat = await $.fs.stat(FILE)
+    if (stat.mtimeMs === lastMtime) return
+    lastMtime = stat.mtimeMs
+    await show($, parseBoard(String(await $.fs.read(FILE))))
+  } catch {
+    // a half-written or missing file: the next poll tries again
+  }
+}
+
+/** Runs the animation clock while something moves: the progress bar, a burst, a spinner. */
+function kick($: EngineInterface) {
+  if (ticker) return
+  ticker = $.clock.every(120, () => void frame($))
+}
+
+async function frame($: EngineInterface) {
+  if (busy) return
+  busy = true
+  try {
+    ticks++
+    const now = await $.clock.now()
+    const { tasks } = await current($, await read($, tasksAtom))
+    const c = counts(tasks)
+    const target = tasks.length ? (c.done / tasks.length) * 100 : 0
+    const shown = await read($, shownAtom)
+    const effects = await read($, effectsAtom)
+    const live = effects.filter(x => x.until > now)
+    const isSettled = Math.abs(target - shown) < 0.05
+    if (isSettled && live.length === 0 && c.doing === 0) {
+      ticker?.cancel()
+      ticker = undefined
+      if (effects.length) await update($, effectsAtom, () => [])
+      await update($, shownAtom, () => target)
+      return
+    }
+    if (!isSettled) await update($, shownAtom, s => (Math.abs(target - s) < 0.5 ? target : s + (target - s) * 0.2))
+    if (live.length !== effects.length) await update($, effectsAtom, () => live)
+    // a lone spinner turns every third tick; a burst or the bar every tick
+    if (isSettled && live.length === 0 && ticks % 3 !== 0) return
+    await update($, frameAtom, f => (f + 1) % 840)
+  } finally {
+    busy = false
+  }
+}
+
+async function move($: EngineInterface, id: string, status: BoardStatus) {
+  const day = await today($)
+  if (status === 'done') await update($, selectedAtom, () => null)
+  await mutate($, tasks => updateTask(tasks, id, { status }, day))
+}
+
+async function quickAdd($: EngineInterface, text: string) {
+  const { title, kind } = parseQuick(text)
+  if (!title) return
+  const filter = await read($, filterAtom)
+  const status: BoardStatus = filter === 'doing' || filter === 'waiting' ? filter : 'todo'
+  const { project } = await current($, await read($, tasksAtom))
+  const day = await today($)
+  await mutate($, tasks => addTask(tasks, { title, project, kind, status }, day).tasks)
+  await update($, addKeyAtom, n => n + 1)
+}
+
+async function remove($: EngineInterface, id: string) {
+  if ((await read($, armedAtom)) !== id) {
+    await update($, armedAtom, () => id)
+    return
+  }
+  await update($, armedAtom, () => null)
+  await update($, selectedAtom, () => null)
+  await mutate($, tasks => tasks.filter(t => t.id !== id))
+  $.ui.toast('Task deleted.')
+}
+
+/** The task board, at the start of a session. */
+export async function start($: EngineInterface) {
+  // A name the engine refuses (2.1.299 made /tasks built in) must not cost the tools and the pane.
+  await $.command.register({ name: 'board', description: 'Show the task board' })
+    .catch(err => $.ui.toast(`robots: no slash command: ${String(err)}`))
+  for (const tool of TOOLS) await $.tool.register({ ...tool, inputSchema: { ...tool.inputSchema } })
+  try {
+    await update($, shownAtom, () => 0)
+    // a session in a project's own folder shows that project and adds tasks to it
+    place = await readPlace($)
+    const home = homeProject(await $.session.root(), place.projects) ?? null
+    await update($, homeAtom, () => home)
+    await show($, await readFile($), true)
+  } catch (err) {
+    $.ui.toast(`robots: could not read the task board: ${String(err)}`)
+  }
+  $.clock.every(2500, () => void poll($))
+  void $.ui.open({ id: PANE, title: 'Tasks' })
+}
+
+export const register: Register = on => {
+  on('command.run', { command: 'board' }, async $ => {
+    const opened = await $.ui.open({ id: PANE, title: 'Tasks', focus: true })
+    return { text: opened.isPlaced ? 'Task board opened.' : 'The task board opens once there is room for it.' }
+  }).catch(() => ({ text: 'Could not open the task board.' }))
+
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    const section = rules(await read($, homeAtom))
+    return { sections: [...composed.sections.filter(s => s.id !== section.id), section] }
+  })
+
+  on('tool.call', { tool: 'mcp__robots__board' }, async ($, e) => {
+    const tasks = await readFile($)
+    const project = asProject(e.project)
+    if (str(e.project) !== undefined && !(project && projects(tasks).includes(project))) {
+      return { result: `No project ${str(e.project)} on the board. Projects: ${projects(tasks).join(', ')}.` }
+    }
+    return { result: describeProjects(tasks, asStatus(e.status), project) }
+  }).catch(() => ({ deny: `Could not read the board file ${place?.board ?? ''}.` }))
+
+  on('tool.call', { tool: 'mcp__robots__task_add' }, async ($, e) => {
+    const title = (str(e.title) ?? '').trim()
+    if (!title) return { deny: 'A task needs a title.' }
+    const project = asProject(e.project)
+    if (str(e.project) !== undefined && !project) return { deny: 'A project is a folder name, such as web-shop.' }
+    const home = (await read($, homeAtom)) ?? undefined
+    const day = await today($)
+    let added: BoardTask | undefined
+    await mutate($, tasks => {
+      const result = addTask(tasks, { title, project: project ?? home, note: str(e.note), kind: asKind(e.kind), status: asStatus(e.status), priority: asLevel(e.priority), impact: asLevel(e.impact), ref: str(e.ref) }, day)
+      added = result.task
+      return result.tasks
+    })
+    return { result: added ? `Added #${added.num} to ${added.project}, ${STATUS_NAME[added.status]}.` : 'Added.' }
+  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+
+  on('tool.call', { tool: 'mcp__robots__task_update' }, async ($, e) => {
+    const known = await readFile($)
+    const task = findTask(known, str(e.id) ?? '')
+    if (!task) return { deny: `No task ${str(e.id) ?? ''} on the board. Read it with mcp__robots__board for the numbers.` }
+    const patch: TaskPatch = {}
+    const status = asStatus(e.status)
+    const kind = asKind(e.kind)
+    const project = asProject(e.project)
+    if (str(e.project) !== undefined && !project) return { deny: 'A project is a folder name, such as web-shop.' }
+    if (status) patch.status = status
+    if (kind) patch.kind = kind
+    if (project) patch.project = project
+    if (asLevel(e.priority)) patch.priority = asLevel(e.priority)
+    if (asLevel(e.impact)) patch.impact = asLevel(e.impact)
+    for (const key of ['title', 'note', 'ref'] as const) {
+      const value = str(e[key])
+      if (value !== undefined) patch[key] = value.trim()
+    }
+    const day = await today($)
+    await mutate($, tasks => updateTask(tasks, task.id, patch, day))
+    const moved = status && status !== task.status ? ` moved to ${STATUS_NAME[status]}` : ' updated'
+    const report = status === 'doing' ? ' Last thing before you end your turn, tell the Robots pane how it stands with mcp__robots__queue_task, if you have that tool.' : ''
+    return { result: `#${task.num}${moved}.${report}` }
+  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+
+  on('tool.call', { tool: 'mcp__robots__task_delete' }, async ($, e) => {
+    const task = findTask(await readFile($), str(e.id) ?? '')
+    if (!task) return { deny: `No task ${str(e.id) ?? ''} on the board.` }
+    await mutate($, tasks => tasks.filter(t => t.id !== task.id))
+    return { result: `Removed #${task.num}.` }
+  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const table = $.ui.resolve(e)
+    const { Box, Text, Button } = table
+    const Input = 'Input' in table ? table.Input : undefined
+
+    const all = await read($, tasksAtom)
+    const { project, tasks, names } = await current($, all)
+    const selected = await read($, selectedAtom)
+    const armed = await read($, armedAtom)
+    const filter: BoardFilter = await read($, filterAtom)
+    const showAll = await read($, showAllAtom)
+    const effects = await read($, effectsAtom)
+    const frame = await read($, frameAtom)
+    const shown = await read($, shownAtom)
+    const addKey = await read($, addKeyAtom)
+    const now = await $.clock.now()
+
+    const cols = Math.max(24, e.props.bodyColumns || 48)
+    const c = counts(tasks)
+    const next = nextUp(tasks)
+    const progress = bar(shown, Math.max(10, cols - 2))
+    const lanes = filter === 'all' ? STATUSES : [filter]
+
+    const row = (t: BoardTask) => {
+      const fx = effects.find(x => x.id === t.id && x.until > now)
+      const glyph = fx?.kind === 'done' ? (SPARK[frame % SPARK.length] ?? '✦')
+        : t.status === 'doing' ? (SPIN[Math.floor(frame / 3) % SPIN.length] ?? '◐')
+        : GLYPH[t.status]
+      const isOpen = selected === t.id
+      const tag = KIND_TAG[t.kind]
+      const ref = t.ref ? ` ${cut(t.ref, 10)}` : ''
+      const num = `#${t.num} `
+      const title = cut(t.title, Math.max(8, cols - 4 - num.length - tag.length - ref.length))
+      const parts = [
+        <Text color={fx ? (fx.kind === 'done' ? 'success' : fx.kind === 'new' ? 'claude' : 'suggestion') : COLOR[t.status]} bold>{glyph} </Text>,
+        <Text dimColor>{num}</Text>,
+        <Text bold={isOpen || fx !== undefined} color={fx?.kind === 'done' ? 'success' : undefined} dimColor={t.status === 'done' && !fx && !isOpen}>{title}</Text>,
+        <Text color={KIND_COLOR[t.kind]}> {tag}</Text>,
+      ]
+      if (ref) parts.push(<Text dimColor>{ref}</Text>)
+      const when = t.done_on ? `done ${fmtDay(t.done_on)}` : t.created ? `added ${fmtDay(t.created)}` : ''
+      return (
+        <Box key={`row:${t.id}`} flexDirection="column">
+          <Button key={`t:${t.id}`} plain onPress={() => void update($, selectedAtom, s => (s === t.id ? null : t.id))}>
+            {parts}
+          </Button>
+          {isOpen && (
+            <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+              {t.note ? <Text wrap="wrap">{t.note}</Text> : <Text dimColor>No notes.</Text>}
+              <Text dimColor>{[KIND_NAME[t.kind], labels(t), t.ref, when].filter(Boolean).join(' · ')}</Text>
+              <Box flexWrap="wrap" columnGap={1}>
+                {STATUSES.filter(s => s !== t.status).map(s => (
+                  <Button key={`mv:${t.id}:${s}`} label={MOVE[s]} variant={s === 'done' ? 'primary' : undefined} onPress={() => void move($, t.id, s)} />
+                ))}
+                <Button key={`del:${t.id}`} label={armed === t.id ? 'Really delete?' : 'Delete'} dimColor={armed !== t.id} onPress={() => void remove($, t.id)} />
+              </Box>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
+            {names.length > 1 ? (
+              <Box flexWrap="wrap" columnGap={2}>
+                {names.map(p => (
+                  <Button key={`p:${p}`} plain dimColor={p !== project} onPress={() => void choose($, p)}>
+                    <Text bold color={p === project ? 'claude' : undefined}>{p === project ? '▸ ' : '  '}{p}</Text>
+                    <Text dimColor> {inProject(all, p).length}</Text>
+                  </Button>
+                ))}
+              </Box>
+            ) : (
+              <Text bold>{project}</Text>
+            )}
+            <Text dimColor>{c.done}/{tasks.length} done · {Math.round(shown)}%</Text>
+          </Box>
+          <Text>
+            <Text color="success">{progress.filled}</Text>
+            <Text dimColor>{progress.empty}</Text>
+          </Text>
+          {next && (
+            <Text wrap="truncate-end">
+              <Text color={next.status === 'doing' ? 'suggestion' : 'claude'} bold>{next.status === 'doing' ? 'Now ' : 'Next '}</Text>
+              <Text dimColor>#{next.num} </Text>
+              {next.title}
+            </Text>
+          )}
+        </Box>
+
+        <Box flexWrap="wrap" columnGap={2}>
+          {(['all', ...STATUSES] as const).map(f => (
+            <Button
+              key={`f:${f}`}
+              plain
+              dimColor={filter !== f}
+              label={`${filter === f ? '●' : '○'} ${f === 'all' ? 'All' : STATUS_NAME[f]} ${f === 'all' ? tasks.length : c[f]}`}
+              onPress={() => void update($, filterAtom, () => f)}
+            />
+          ))}
+        </Box>
+
+        {lanes.map(s => {
+          const list = lane(tasks, s)
+          const isCut = s === 'done' && filter !== 'done' && !showAll && list.length > DONE_SHOWN
+          const visible = isCut ? list.slice(0, DONE_SHOWN) : list
+          const head = `${GLYPH[s]} ${STATUS_NAME[s].toUpperCase()} ${list.length} `
+          return (
+            <Box key={`lane:${s}`} flexDirection="column">
+              <Text>
+                <Text color={COLOR[s]} bold>{head}</Text>
+                <Text dimColor>{'─'.repeat(Math.max(0, cols - [...head].length))}</Text>
+              </Text>
+              {visible.map(row)}
+              {list.length === 0 && <Text dimColor>  {EMPTY[s]}</Text>}
+              {s === 'done' && filter !== 'done' && list.length > DONE_SHOWN && (
+                <Button
+                  key="more"
+                  plain
+                  dimColor
+                  label={showAll ? 'Show fewer' : `Show ${list.length - DONE_SHOWN} older`}
+                  onPress={() => void update($, showAllAtom, v => !v)}
+                />
+              )}
+            </Box>
+          )
+        })}
+
+        {Input && (
+          <Input
+            key={`add:${addKey}`}
+            placeholder={`Add a task to ${project} (start with fix:, ask: or setup: to set the kind)`}
+            submitLabel="add"
+            onSubmit={value => void quickAdd($, value)}
+          />
+        )}
+      </Box>
+    )
+  })
+}

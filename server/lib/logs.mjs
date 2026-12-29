@@ -1,0 +1,182 @@
+// Reads Claude Code's own logs (~/.claude/projects/**/*.jsonl). Read-only: it never writes there.
+// Every file is read once, then only what was added since.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { prLink } from './prs.mjs';
+import { Steps } from './steps.mjs';
+
+const CHUNK = 8 * 1024 * 1024;
+const num = (v) => (Number.isFinite(v) ? v : 0);
+
+export function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** The folder a session works in, as a project name. */
+export function projectOf(cwd, projectsDir) {
+  if (!cwd) return 'unknown';
+  const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  const c = clean(cwd), root = clean(projectsDir);
+  if (c.toLowerCase() === root.toLowerCase()) return 'general';
+  if (c.toLowerCase().startsWith(root.toLowerCase() + '/')) return c.slice(root.length + 1).split('/')[0];
+  if (/\/\.claude\/mods(\/|$)/i.test(c)) return 'mods';
+  if (/\/(temp|tmp)(\/|$)/i.test(c)) return 'scratch';
+  return c.split('/').pop() || 'unknown';
+}
+
+/** What a tool call is doing, in a few safe words: never the command itself, which could hold a secret. */
+export function describeTool(name, input = {}) {
+  const file = String(input.file_path || input.path || '').split(/[\\/]/).pop();
+  if (name === 'Bash' || name === 'PowerShell') return input.description || 'Running a command';
+  if (name === 'Read') return `Reading ${file || 'a file'}`;
+  if (name === 'Edit' || name === 'Write' || name === 'NotebookEdit') return `Editing ${file || 'a file'}`;
+  if (name === 'Grep' || name === 'Glob') return 'Searching the code';
+  if (name === 'WebSearch' || name === 'WebFetch') return 'Looking on the web';
+  if (name === 'Skill') return `Using the ${input.skill || ''} skill`.replace('  ', ' ');
+  if (name === 'Agent' || name === 'Task') return `Helper: ${input.description || 'working'}`;
+  if (name === 'AskUserQuestion') return 'Has a question for you';
+  if (name === 'ExitPlanMode') return 'Has a plan for you to approve';
+  if (/Browser|chrome/i.test(name)) return 'Using the browser';
+  return `Using ${toolLabel(name)}`;
+}
+
+/** mcp__server__tool -> "tool (server)"; a server that is only an id is left out. */
+export function toolLabel(name) {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (!m) return name;
+  return /^[0-9a-f]{8}-/.test(m[1]) ? m[2] : `${m[2]} (${m[1].replace(/^plugin_/, '').replace(/_/g, ' ')})`;
+}
+
+/** A hook's command, shortened to the script it runs. */
+export function hookLabel(command) {
+  if (!command || command === 'callback') return command ? 'built-in or plugin callback' : null;
+  const script = /([\w.-]+)\.(?:sh|mjs|cjs|js|py|ps1|ts)\b/.exec(command);
+  if (script) return script[0];
+  const quoted = /\/([\w.-]+)"/.exec(command);
+  return quoted ? quoted[1] : command.slice(0, 40);
+}
+
+// The app's own bookkeeping, not work: left out of the tool ranking.
+const BOOKKEEPING = /^mcp__(ccd_turn|usage-band)__|^ToolSearch$/;
+
+export class Logs {
+  constructor({ root, projectsDir }) {
+    this.root = root;
+    this.projectsDir = projectsDir;
+    this.files = new Map(); // path -> { offset, session, sub, mtime, live }
+    this.messages = new Map(); // message id -> usage; one answer is logged several times
+    this.events = new Map(); // id -> { t, kind, name }
+    this.picked = new Map(); // task number -> { t, session }: who last moved it to doing on the board
+    this.ready = false;
+    this.scanning = null;
+  }
+
+  /** Reads what is new. Calls made while one runs share it. */
+  scan() {
+    this.scanning ??= this.#scan().finally(() => { this.scanning = null; });
+    return this.scanning;
+  }
+
+  async #scan() {
+    let names = [];
+    try { names = await fs.readdir(this.root, { recursive: true }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue;
+      const file = path.join(this.root, name);
+      try { await this.#readFile(file, name); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'EBUSY') throw e; }
+    }
+    this.ready = true;
+  }
+
+  async #readFile(file, name) {
+    const st = await fs.stat(file);
+    let f = this.files.get(file);
+    if (!f) {
+      const parts = name.split(/[\\/]/), at = parts.indexOf('subagents');
+      f = { offset: 0, sub: at > 0, session: at > 0 ? parts[at - 1] : path.basename(name, '.jsonl'), live: newLive() };
+      this.files.set(file, f);
+    }
+    f.mtime = st.mtimeMs;
+    if (st.size < f.offset) f.offset = 0; // rewritten: read again, ids keep it from counting twice
+    if (st.size === f.offset) return;
+    const h = await fs.open(file, 'r');
+    try {
+      let size = CHUNK;
+      while (f.offset < st.size) {
+        const buf = Buffer.allocUnsafe(Math.min(size, st.size - f.offset));
+        const { bytesRead } = await h.read(buf, 0, buf.length, f.offset);
+        const end = buf.subarray(0, bytesRead).lastIndexOf(10);
+        if (end < 0) {
+          if (f.offset + bytesRead >= st.size) break; // a line still being written
+          size *= 2; // one line longer than the chunk
+          continue;
+        }
+        for (const line of buf.toString('utf8', 0, end).split('\n')) this.#line(line, f);
+        f.offset += end + 1;
+      }
+    } finally { await h.close(); }
+  }
+
+  #line(line, f) {
+    // most of a log is tool output: look at the text first, parse only the lines that matter
+    if (line.includes('"tool_use_id"')) for (const m of line.matchAll(/"tool_use_id":"([^"]+)"/g)) {
+      const adds = f.live.pending.get(m[1])?.adds, added = adds && /"Added #(\d+) to /.exec(line); // a new task that starts at once: only the answer has its number
+      if (added) this.#pick(Number(added[1]), adds, f);
+      f.live.pending.delete(m[1]);
+    }
+    const wanted = line.includes('"type":"assistant"') || line.includes('<command-name>') || line.includes('"type":"call-started"')
+      || line.includes('"type":"pr-link"') || line.includes('"hook_success"') || line.includes('"stop_hook_summary"');
+    if (!wanted) return;
+    let o;
+    try { o = JSON.parse(line); } catch { return; }
+    const t = Date.parse(o.timestamp);
+    if (!t) return;
+    if (o.type === 'assistant') this.#assistant(o, t, f);
+    else if (o.type === 'call-started') { const p = f.live.pending.get(o.toolUseId); f.live.logsStarts = true; if (p) p.started = true; }
+    else if (o.type === 'pr-link') f.live.pr = prLink(o) ?? f.live.pr;
+    else if (o.type === 'user') this.#command(o, t);
+    else if (o.type === 'attachment' && o.attachment?.type === 'hook_success') this.#event(o.uuid, t, 'hooks', hookLabel(o.attachment.command));
+    else if (o.subtype === 'stop_hook_summary') (o.hookInfos || []).forEach((h, i) => this.#event(`${o.uuid}:${i}`, t, 'hooks', hookLabel(h.command)));
+  }
+
+  #assistant(o, t, f) {
+    const m = o.message || {}, u = m.usage || {};
+    f.live.failed = !!o.isApiErrorMessage;
+    f.live.model = m.model;
+    if (m.id && m.model && m.model !== '<synthetic>') {
+      const old = this.messages.get(m.id), out = num(u.output_tokens);
+      if (!old) {
+        this.messages.set(m.id, { t, day: localDay(t), model: m.model, project: projectOf(o.cwd, this.projectsDir), sub: f.sub,
+          input: num(u.input_tokens), output: out, cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) });
+      } else if (out > old.output) old.output = out;
+    }
+    for (const c of Array.isArray(m.content) ? m.content : []) {
+      if (c?.type !== 'tool_use' || !c.name) continue;
+      const starts = c.input?.status === 'doing';
+      f.live.pending.set(c.id, { name: c.name, label: describeTool(c.name, c.input), t, started: false, adds: starts && /^mcp__[\w-]+__task_add$/.test(c.name) ? t : null });
+      if (starts && /^mcp__[\w-]+__task_update$/.test(c.name)) this.#pick(Number(String(c.input.id).replace('#', '')), t, f);
+      f.live.steps.take(c.id, c.name, c.input);
+      if (!BOOKKEEPING.test(c.name)) this.#event(c.id, t, 'tools', toolLabel(c.name));
+      if (c.name === 'Skill') this.#event(`${c.id}:s`, t, 'skills', c.input?.skill);
+    }
+  }
+
+  #command(o, t) {
+    const c = o.message?.content;
+    for (const text of typeof c === 'string' ? [c] : (c || []).filter((x) => x?.type === 'text').map((x) => x.text)) {
+      const m = /^\s*<command-(?:name|message)>/.test(text) && /<command-name>\/?([^<]+)<\/command-name>/.exec(text);
+      if (m) this.#event(o.uuid, t, 'commands', '/' + m[1].trim());
+    }
+  }
+
+  #pick(num, t, f) {
+    if (!(this.picked.get(num)?.t >= t)) this.picked.set(num, { t, session: f.session });
+  }
+
+  #event(id, t, kind, name) {
+    if (id && name && !this.events.has(id)) this.events.set(id, { t, kind, name });
+  }
+}
+
+const newLive = () => ({ pending: new Map(), failed: false, logsStarts: false, model: null, pr: null, steps: new Steps() });

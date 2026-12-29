@@ -1,0 +1,143 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { parseBoard, serialize } from './board'
+
+const FILE = 'C:/Users/me/.claude/robots/board.json'
+const SETTINGS = 'C:/Users/me/.claude/robots/settings.json'
+const START = serialize(parseBoard(JSON.stringify([
+  { id: 'a7', title: 'Export the orders as CSV', kind: 'feature', status: 'todo', rank: 1000, note: 'With a header row.' },
+  { id: 'hours', title: 'Opening hours', kind: 'question', status: 'waiting', rank: 1000 },
+  { id: 'old', title: 'Price list', status: 'done', ref: 'cb05115', rank: 1000, done_on: '2026-10-09' },
+])))
+
+test('the board draws on desktop and terminal, and Done moves a task with a burst', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const files = new Map([[FILE, START]])
+  const key = (path: string) => path.replace(/\\/g, '/')
+  let mtime = 1
+  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.write', ($, e) => {
+    files.set(key(e.path), e.text)
+    mtime++
+    return { value: undefined }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  const toasts: string[] = []
+  on('ui.toast', ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ plugin: 'robots', surface, component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+    await ui.drawn()
+    if (surface === 'desktop') {
+      // the board loads from its file on the first change: here, a task typed in
+      await ui.input({ key: 'add:0', text: 'fix: export cuts the last row' })
+      expect(await ui.find({ key: 't:export-cuts-the-last-row' })).toBeDefined()
+    expect(parseBoard(files.get(FILE) ?? '').find(t => t.id === 'export-cuts-the-last-row')?.num).toBe(4)
+    }
+    expect(await ui.find({ type: 'Text', text: /Next #1 Export/ })).toBeDefined()
+    await ui.press({ key: 'f:waiting' })
+    expect(await ui.find({ key: 't:a7' })).toBeUndefined()
+    expect(await ui.find({ key: 't:hours' })).toBeDefined()
+    await ui.press({ key: 'f:all' })
+    await ui.unmount()
+  }
+
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  await ui.press({ key: 't:a7' })
+  expect(await ui.find({ type: 'Text', text: 'With a header row.' })).toBeDefined()
+  await ui.press({ key: 'mv:a7:done' })
+  expect(parseBoard(files.get(FILE) ?? '').find(t => t.id === 'a7')?.status).toBe('done')
+  expect(toasts).toEqual(['✓ Done: #1 Export the orders as CSV'])
+  expect(await ui.find({ type: 'Text', text: /DONE 2/ })).toBeDefined()
+  await clock.advance(5000)
+  await ui.unmount()
+})
+
+test('the pane shows one project at a time, and a task typed in goes to the one shown', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const files = new Map([[SETTINGS, '{"projects":"C:/projects"}'], [FILE, serialize(parseBoard(JSON.stringify([
+    { id: 'a7', title: 'Export the orders as CSV', status: 'todo', rank: 1000 },
+    { id: 'about', title: 'About page contrast', project: 'web-shop', kind: 'fix', status: 'todo', rank: 1000 },
+  ])))]])
+  const key = (path: string) => path.replace(/\\/g, '/')
+  let mtime = 1
+  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.write', ($, e) => {
+    files.set(key(e.path), e.text)
+    mtime++
+    return { value: undefined }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  const status: string[] = []
+  on('ui.status', ($, e) => {
+    status.push(e.text ?? '')
+    return { value: undefined }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  await ui.input({ key: 'add:0', text: 'Bulk import' })
+  expect(await ui.find({ key: 't:a7' })).toBeDefined()
+  expect(await ui.find({ key: 't:about' })).toBeUndefined()
+  expect(parseBoard(files.get(FILE) ?? '').find(t => t.id === 'bulk-import')?.project).toBe('general')
+
+  await ui.press({ key: 'p:web-shop' })
+  expect(await ui.find({ key: 't:about' })).toBeDefined()
+  expect(await ui.find({ key: 't:a7' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Next #2 About page contrast/ })).toBeDefined()
+  expect(status.at(-1)).toMatch(/^web-shop ✓ 0\/1 done/)
+  await ui.input({ key: 'add:1', text: 'fix: footer map' })
+  expect(parseBoard(files.get(FILE) ?? '').find(t => t.id === 'footer-map')).toMatchObject({ project: 'web-shop', kind: 'fix' })
+  expect(await ui.find({ key: 't:footer-map' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a session in a new project folder shows that project and files new tasks under it', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const files = new Map([[SETTINGS, '{"projects":"C:/projects"}'], [FILE, serialize(parseBoard(JSON.stringify([
+    { id: 'a7', title: 'Export the orders as CSV', status: 'todo', rank: 1000 },
+  ])))]])
+  const key = (path: string) => path.replace(/\\/g, '/')
+  let mtime = 1
+  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.write', ($, e) => {
+    files.set(key(e.path), e.text)
+    mtime++
+    return { value: undefined }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'board' } }))
+  on('tool.register', ($, e) => ({ value: { tool: `mcp__robots__${e.name}` } }))
+  on('session.root', () => ({ value: 'C:\\projects\\sudoku' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const board = () => parseBoard(files.get(FILE) ?? '')
+
+  await $.session.start({ cwd: 'C:\\projects\\sudoku', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  expect(await ui.find({ key: 'p:sudoku' })).toBeDefined()
+  expect(await ui.find({ key: 't:a7' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Nothing planned/ })).toBeDefined()
+
+  await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Hint button' })
+  await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Oven bug', project: 'bakery' })
+  expect(board().find(t => t.id === 'hint-button')?.project).toBe('sudoku')
+  expect(board().find(t => t.id === 'oven-bug')?.project).toBe('bakery')
+  expect(await ui.find({ key: 't:hint-button' })).toBeDefined()
+
+  await ui.input({ key: 'add:0', text: 'Daily puzzle' })
+  expect(board().find(t => t.id === 'daily-puzzle')?.project).toBe('sudoku')
+  await ui.unmount()
+})

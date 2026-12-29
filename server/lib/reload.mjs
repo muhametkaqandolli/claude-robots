@@ -1,0 +1,40 @@
+// Which sessions run an older version of a plugin: it changed after they last loaded their plugins.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const LOOK_MS = 5000;
+const CODE = /\.(tsx?|m?js|json|md)$/, NOT_LOADED = /\.test\.|(^|[\\/])(README\.md|tsconfig\.json|types[\\/].*)$/i;
+const read = async (f) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return null; } };
+
+/** When a file of this plugin that a session loads was last saved; 0 without one. */
+async function savedAt(dir) {
+  let files = [];
+  try { files = (await fs.readdir(dir, { recursive: true })).filter((f) => CODE.test(f) && !NOT_LOADED.test(f) && !/node_modules/.test(f)); } catch { /* moved away */ }
+  const times = await Promise.all(files.map((f) => fs.stat(path.join(dir, f)).then((s) => s.mtimeMs, () => 0)));
+  return Math.max(0, ...times);
+}
+
+export class Plugins {
+  #dir; #claude; #at = 0; #changed = new Map();
+  constructor(claudeDir) { this.#claude = claudeDir; this.#dir = path.join(claudeDir, 'plugins'); }
+
+  /** Plugin name to the time it last changed: its folder for one read in place, else its last update. */
+  async changed(now = Date.now()) {
+    if (now - this.#at < LOOK_MS) return this.#changed;
+    this.#at = now;
+    const [installed, markets, settings] = await Promise.all([read(path.join(this.#dir, 'installed_plugins.json')), read(path.join(this.#dir, 'known_marketplaces.json')), read(path.join(this.#claude, 'settings.json'))]);
+    const out = new Map();
+    for (const [id, copies] of Object.entries(installed?.plugins ?? {})) {
+      const [name, market] = id.split('@'), copy = copies.find((c) => c.scope === 'user');
+      if (!copy || settings?.enabledPlugins?.[id] === false) continue;
+      const from = markets?.[market]?.source;
+      const root = from?.source === 'directory' ? from.path : null;
+      const source = root && (await read(path.join(root, '.claude-plugin', 'marketplace.json')))?.plugins?.find((p) => p.name === name)?.source;
+      out.set(name, typeof source === 'string' ? await savedAt(path.resolve(root, source)) : Date.parse(copy.lastUpdated) || 0);
+    }
+    return this.#changed = out;
+  }
+
+  /** The plugins that changed since then. */
+  async since(t, now = Date.now()) { return [...await this.changed(now)].filter(([, at]) => at > t).map(([name]) => name).sort(); }
+}

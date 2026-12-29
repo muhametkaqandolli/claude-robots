@@ -106,7 +106,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 - **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it.
-- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin.
+- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three for every pull request (`.github/workflows/tests.yml`).
 
 ## License
 

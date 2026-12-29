@@ -387,6 +387,7 @@ test('a session is outdated once a plugin it loaded changes', async (t) => {
   const p = new Plugins(dir);
   assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README, its server and the engine\'s own types do not count');
   assert.deepEqual([await p.since(4000, NOW), await p.since(5000, NOW), await p.since(8000, NOW)], [['far', 'mine'], ['mine'], []]);
+  const both = new Plugins(dir); assert.deepEqual((await Promise.all([both.since(4000, NOW), both.since(4000, NOW)]))[1], ['far', 'mine'], 'asked while it still looks');
   assert.deepEqual(await new Plugins(path.join(dir, 'nothing')).since(0), []);
   const a = new Alerts(), s = (reload) => [{ id: 'x', name: 'Memi', project: 'p', reload }];
   assert.deepEqual(a.watchReload(s(['mine']), 1000, 1e6), [], 'was so before we looked');

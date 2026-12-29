@@ -1,0 +1,13 @@
+# Claude robots
+
+What it does and where things are: [README.md](README.md). Rules for changing it:
+
+- **Nothing personal in here**, not in code, tests, notes or commit messages: no names, clients, real project names, home folders or email addresses. Tests use `web-shop`, `bakery`, `blog` and `C:/Users/me`. The git hooks check it (`git config core.hooksPath .githooks`); never skip them, and never write the private word list into this repo.
+- No fixed paths: `hooks/place.ts` and `server/lib/place.mjs` find the folders the same way. Change both together.
+- Never push or publish unless the owner asks for it.
+- Load the `plugin-authoring` skill before changing the mod.
+- A mod may hook an event without a matcher only once, so `hooks/register.tsx` holds the shared `session.start`.
+- `$` may only be passed to functions declared at the top of a file.
+- Pane and server belong together: change both, then `/reload-plugins` in each session (the owner types it; a mod can't) and restart the server on port 4600, only if its command line ends in `server.mjs --idle-exit 10`.
+- Desktop drawing: the app ignores `position="relative"`. A Box is drawn (and clicked) above an absolute one only if it holds an absolute Box itself, so a layer behind needs an empty absolute child in the content after it. The mod tests don't notice: they press by key, not by place.
+- Check with `npm test`, `claude plugin test .`, `claude plugin validate .`, then try it in a throwaway session with `--plugin-dir`, a copy on another port and a test board, never the live one.

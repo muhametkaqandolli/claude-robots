@@ -380,12 +380,12 @@ test('a session is outdated once a plugin it loaded changes', async (t) => {
     'plugins/installed_plugins.json': JSON.stringify({ plugins: { 'mine@local': user, 'far@web': user, 'off@local': user, 'other@local': [{ ...user[0], scope: 'project' }] } }),
     'settings.json': JSON.stringify({ enabledPlugins: { 'off@local': false } }),
     'market/.claude-plugin/marketplace.json': JSON.stringify({ plugins: [{ name: 'mine', source: './mine' }] }),
-    'market/mine/hooks/a.ts': 'x', 'market/mine/hooks/a.test.ts': 'x', 'market/mine/README.md': 'x', 'market/mine/.claude-plugin/types/b/index.d.ts': 'x',
+    'market/mine/hooks/a.ts': 'x', 'market/mine/hooks/a.test.ts': 'x', 'market/mine/README.md': 'x', 'market/mine/server/s.mjs': 'x', 'market/mine/.claude-plugin/types/b/index.d.ts': 'x',
   }, t);
   await fs.writeFile(path.join(dir, 'plugins/known_marketplaces.json'), JSON.stringify({ local: { source: { source: 'directory', path: path.join(dir, 'market') } }, web: { source: { source: 'github' } } }));
   await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8);
   const p = new Plugins(dir);
-  assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README and the engine\'s own types do not count');
+  assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README, its server and the engine\'s own types do not count');
   assert.deepEqual([await p.since(4000, NOW), await p.since(5000, NOW), await p.since(8000, NOW)], [['far', 'mine'], ['mine'], []]);
   assert.deepEqual(await new Plugins(path.join(dir, 'nothing')).since(0), []);
   const a = new Alerts(), s = (reload) => [{ id: 'x', name: 'Memi', project: 'p', reload }];

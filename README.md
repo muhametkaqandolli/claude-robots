@@ -9,6 +9,7 @@ It also has a page at <http://localhost:4600> with the same robots and your toke
 | Working | Typing. The card says what it does |
 | Needs you | Hand up: a question, a plan, or a call that waits for your permission |
 | Done, your turn | Finished less than 30 minutes ago |
+| Waiting | Finished its turn, but waits for something else than you, such as GitHub's checks |
 | Failed | The last answer was an API error |
 | Resting | Finished longer ago |
 

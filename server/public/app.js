@@ -50,7 +50,8 @@ function drawRobots(sessions, tasks) {
       cards.set(s.id, c);
     }
     const called = s.name || s.project;
-    if (c.state !== s.state || c.name !== called) { c.art.innerHTML = robot(s.state, colourOf(s.name || s.project)); c.li.className = s.state; c.badge.textContent = STATES[s.state]; c.state = s.state; } // only then, so the movement isn't restarted
+    const look = s.waits ? 'resting' : s.state, says = s.waits ? 'Waiting' : STATES[s.state];
+    if (c.says !== says || c.name !== called) { c.art.innerHTML = robot(look, colourOf(s.name || s.project)); c.li.className = look; c.badge.textContent = says; c.says = says; } // only then, so the movement isn't restarted
     if (c.link !== s.link || c.name !== called) { // the link covers the whole card
       c.link = s.link; c.name = called;
       if (s.link) { c.open.href = s.link; c.open.textContent = called; c.open.title = 'Open this session in Claude'; c.project.replaceChildren(c.open); } else { c.project.textContent = called; c.project.title = 'This session runs in a terminal, so there is no link to it'; }
@@ -78,8 +79,8 @@ function drawRobots(sessions, tasks) {
     c.meta.textContent = [modelName(s.model), s.since && ago(s.since), s.context !== null && `context ${Math.round(s.context)}% full`, s.queue && `queue: ${s.queue.done} done, ${s.queue.left + (s.queue.current !== null)} to go`, s.reload.length && 'needs /reload-plugins'].filter(Boolean).join(' · ');
     if (list.children[i] !== c.li) list.insertBefore(c.li, list.children[i] || null);
   });
-  const count = (st) => sessions.filter((s) => s.state === st).length, need = count('needs') + count('failed');
-  const text = sessions.length ? [need && `${need} ${need > 1 ? 'need' : 'needs'} you`, count('working') && `${count('working')} working`, count('done') && `${count('done')} done`, count('resting') && `${count('resting')} resting`].filter(Boolean).join(', ') : '';
+  const count = (st) => sessions.filter((s) => (s.waits ? 'waits' : s.state) === st).length, need = count('needs') + count('failed');
+  const text = sessions.length ? [need && `${need} ${need > 1 ? 'need' : 'needs'} you`, count('working') && `${count('working')} working`, count('done') && `${count('done')} done`, count('waits') && `${count('waits')} waiting`, count('resting') && `${count('resting')} resting`].filter(Boolean).join(', ') : '';
   if ($('now-sum').textContent !== text) $('now-sum').textContent = text;
   document.title = need ? `(${need}) Claude dashboard` : 'Claude dashboard';
 }

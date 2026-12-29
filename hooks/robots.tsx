@@ -149,7 +149,7 @@ async function report($: EngineInterface) {
     }
     const got = JSON.parse(text) as RobotView & { alerts?: RobotAlert[]; prompt?: string | null }
     const view: RobotView = {
-      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, state, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, state, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })),
+      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, state, waits: waits ?? false, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })),
       tasks: got.tasks.map(t => ({ ...t, now: t.now ?? t.status, why: t.why ?? null, priority: t.priority ?? null, impact: t.impact ?? null })), // an older server knows only the status
       folders: got.folders ?? [],
       today: got.today,
@@ -190,7 +190,10 @@ async function report($: EngineInterface) {
 
 type Art = { state: RobotState; of: string }
 const called = (s: RobotSession) => s.name ?? s.project
-const artOf = (s: RobotSession): Art => ({ state: s.state, of: called(s) })
+/** One that waits for something else looks at rest, as nothing is up to you. */
+const lookOf = (s: RobotSession): RobotState => (s.waits ? 'resting' : s.state)
+const sayOf = (s: RobotSession) => (s.waits ? 'Waiting' : NAME[s.state])
+const artOf = (s: RobotSession): Art => ({ state: lookOf(s), of: called(s) })
 const artKey = (a: Art) => `${a.state} ${a.of}`
 
 async function draw($: EngineInterface, s: Art) {
@@ -454,7 +457,7 @@ export const register: Register = on => {
           const mine = view.tasks.filter(t => t.robot === s.key)
           const rests = s.state === 'resting' && s.id !== me && !s.helpers.length && !s.queue
           if (rests && !open.includes(s.key)) {
-            const more = [s.asleep ? 'Asleep' : 'Resting', s.reload.length && 'needs /reload-plugins', mine.length && `${mine.length} to-do${mine.length > 1 ? 's' : ''}`, s.pr && `PR ${s.pr.number}: ${s.pr.text}`].filter(Boolean).join(' · ')
+            const more = [s.asleep ? 'Asleep' : sayOf(s), s.reload.length && 'needs /reload-plugins', mine.length && `${mine.length} to-do${mine.length > 1 ? 's' : ''}`, s.pr && `PR ${s.pr.number}: ${s.pr.text}`].filter(Boolean).join(' · ')
             const line = (
               <Box gap={1} alignItems="center">
                 <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt="" width={40} height={36} /> : <Text color="inactive">●</Text>}</Box>
@@ -471,16 +474,16 @@ export const register: Register = on => {
               </Box>
             )
           }
-          const ink = INK[s.state], full = s.context === null ? null : Math.round(s.context)
+          const ink = INK[lookOf(s)], full = s.context === null ? null : Math.round(s.context)
           const card = (
             <Box gap={1} alignItems="center">
-              <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt={`Robot: ${NAME[s.state]}`} width={104} height={94} /> : <Text color={COLOR[s.state]}>●</Text>}</Box>
+              <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt={`Robot: ${sayOf(s)}`} width={104} height={94} /> : <Text color={COLOR[lookOf(s)]}>●</Text>}</Box>
               <Box flexDirection="column" gap={0.4} flexGrow={1} flexShrink={1} minWidth={0}>
                 <Box gap={1} alignItems="center" justifyContent="space-between">
                   <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" wrap="truncate-end">{called(s)}</Text></Box>
                   <Box flexShrink={0} gap={0.5} alignItems="center" borderStyle="round" borderColor={`${ink}66`} backgroundColor={`${ink}26`} paddingX={0.8} paddingY={0}>
-                    {Svg && <Svg source={stateDot(s.state)} alt="" width={12} height={12} />}
-                    <Text size="caption" weight="semibold" color={COLOR[s.state]}>{NAME[s.state]}</Text>
+                    {Svg && <Svg source={stateDot(lookOf(s))} alt="" width={12} height={12} />}
+                    <Text size="caption" weight="semibold" color={COLOR[lookOf(s)]}>{sayOf(s)}</Text>
                   </Box>
                 </Box>
                 <Text size="caption" dimColor wrap="truncate-end">{[s.name && s.project, s.title].filter(Boolean).join(' · ')}</Text>
@@ -512,7 +515,7 @@ export const register: Register = on => {
             </Box>
           )
           const robot = s.link && s.id !== me
-            ? <Button key={`s:${s.id}`} plain label={`Open ${called(s)}: ${s.title}, ${NAME[s.state]}`} onPress={() => void openSession($, s)}>{card}</Button>
+            ? <Button key={`s:${s.id}`} plain label={`Open ${called(s)}: ${s.title}, ${sayOf(s)}`} onPress={() => void openSession($, s)}>{card}</Button>
             : <Box key={`s:${s.id}`} flexDirection="column">{card}</Box>
           return (
             <Box key={`r:${s.id}`} flexDirection="column" gap={0.6} borderStyle={s.id === me ? 'bold' : 'round'} borderColor={s.id === me ? 'text' : `${ink}59`} backgroundColor={`${ink}${s.id === me ? '1f' : '0f'}`} paddingX={1} paddingY={0.8}>

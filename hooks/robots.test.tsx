@@ -202,6 +202,20 @@ test('a to-do shows its labels and goes off the board only after a second press'
   await ui.unmount()
 })
 
+test('a robot that waits for something else does not say it is your turn', async ($, on) => {
+  let waits = true
+  const { clock } = world(on, undefined, undefined, undefined, undefined, v => ({ ...v, sessions: v.sessions.slice(0, 1).map((s: any) => ({ ...s, state: 'done', waits, doing: 'Waiting. Nothing for you to do' })) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: 'Waiting' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Done, your turn' })).toBeUndefined()
+  waits = false
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: 'Done, your turn' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('Review asks what to look for, and only a free robot of a project has it', async ($, on) => {
   let state = 'resting', project = 'web-shop'
   const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, state, project } : s)) }))

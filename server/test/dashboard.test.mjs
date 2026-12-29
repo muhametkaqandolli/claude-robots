@@ -466,6 +466,7 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   const nowOf1 = async () => (await report()).tasks.find((x) => x.num === 1).now;
   await post('outcome', { session: 'app', outcome: 'needs_you', note: 'Which colour?' }); assert.equal(await nowOf1(), 'asks');
   await post('outcome', { session: 'app', outcome: 'waiting', note: 'CI' }); assert.equal(await nowOf1(), 'waiting', 'not your turn');
+  assert.equal((await report()).sessions[0].waits, true, 'and its robot says so too');
   server.close(); server.closeAllConnections(); server = await run();
   assert.deepEqual((await report()).sessions[0].queue.current, 1, 'kept over a restart');
   assert.equal(await nowOf1(), 'waiting', 'its word too');
@@ -492,11 +493,15 @@ test('a robot says why it stopped, and Continue does not start it over', async (
   await be('busy'); await until('working');
   assert.equal((await say('great')).status, 400);
   assert.equal((await say('waiting', 'the macOS check')).status, 200);
+  const robot = async () => { const { state, waits, doing } = (await report()).sessions[0]; return [state, waits, doing]; };
+  assert.equal((await robot())[1], false, 'still at work');
   await be('idle'); assert.equal((await until('waiting')).why, 'the macOS check');
+  assert.deepEqual(await robot(), ['done', true, 'Waiting. Nothing for you to do']);
   server.close(); server.closeAllConnections(); server = await run();
   assert.equal((await until('waiting')).why, 'the macOS check', 'kept over a restart');
   await be('busy'); assert.equal((await until('working')).why, null, 'it works on, so its old word is gone');
   await say('needs_you', 'Which colour?'); await be('idle'); assert.equal((await until('asks')).why, 'Which colour?');
+  assert.deepEqual(await robot(), ['done', false, 'Finished. Your turn']);
   await be('busy'); await until('working'); await say('finished', 'PR 18'); await be('idle'); await until('finished');
   await post('start', { task: 1 }); const { prompt } = await report();
   assert.match(prompt, /^I pressed Continue[^]*don't start it over/); assert.doesNotMatch(prompt, /move it to doing/);

@@ -15,13 +15,16 @@ async function savedAt(dir) {
 }
 
 export class Plugins {
-  #dir; #claude; #at = 0; #changed = new Map();
+  #dir; #claude; #at = 0; #changed; // a promise, so that whoever asks while it still looks waits for the same answer
   constructor(claudeDir) { this.#claude = claudeDir; this.#dir = path.join(claudeDir, 'plugins'); }
 
   /** Plugin name to the time it last changed: its folder for one read in place, else its last update. */
-  async changed(now = Date.now()) {
-    if (now - this.#at < LOOK_MS) return this.#changed;
+  changed(now = Date.now()) {
+    if (this.#changed && now - this.#at < LOOK_MS) return this.#changed;
     this.#at = now;
+    return this.#changed = this.#look();
+  }
+  async #look() {
     const [installed, markets, settings] = await Promise.all([read(path.join(this.#dir, 'installed_plugins.json')), read(path.join(this.#dir, 'known_marketplaces.json')), read(path.join(this.#claude, 'settings.json'))]);
     const out = new Map();
     for (const [id, copies] of Object.entries(installed?.plugins ?? {})) {
@@ -32,7 +35,7 @@ export class Plugins {
       const source = root && (await read(path.join(root, '.claude-plugin', 'marketplace.json')))?.plugins?.find((p) => p.name === name)?.source;
       out.set(name, typeof source === 'string' ? await savedAt(path.resolve(root, source)) : Date.parse(copy.lastUpdated) || 0);
     }
-    return this.#changed = out;
+    return out;
   }
 
   /** The plugins that changed since then. */

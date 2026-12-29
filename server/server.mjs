@@ -149,7 +149,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = (await json(req)) ?? {}; // `finished`: from a session that has not reloaded the mod yet
         if (!OUTCOMES.includes(how) || (note != null && typeof note !== 'string')) return send(400, 'text/plain', `outcome must be one of ${OUTCOMES.join(', ')}`);
         const sessions = await running(), s = sessions.find((x) => x.id === session), why = note?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
-        if (s && outcome(crew.queues.get(s.key), { finished: how === 'finished', note: why })) {
+        if (s && outcome(crew.queues.get(s.key), { how, note: why })) {
           await crew.save();
           return send(200, 'text/plain', 'Noted. End your turn now; the queue does the rest.');
         }

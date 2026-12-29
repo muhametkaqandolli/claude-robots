@@ -12,19 +12,19 @@ export function tightLimit(l) {
   return null;
 }
 
-export const newQueue = () => ({ current: null, sentAt: 0, began: false, past: [], note: null, asked: false, quietAt: null, told: false, goneAt: null });
+export const newQueue = () => ({ current: null, sentAt: 0, began: false, past: [], note: null, how: null, asked: false, quietAt: null, told: false, goneAt: null });
 
 /** What waits in this queue: the robot's open tasks that nobody else is needed for and that it hasn't had yet. */
 export const waitingIn = (q, tasks) => tasks.filter((t) => t.status !== 'waiting' && t.num !== q.current && !q.past.includes(t.num));
 
-/** The session's own word on its task. False when no task of a queue runs there. */
-export function outcome(q, { finished, note }) {
+/** The session's own word on its task: "finished", "waiting" or "needs_you". False when no task of a queue runs there. */
+export function outcome(q, { how, note }) {
   if (!q || q.current === null) return false;
-  if (finished) finish(q); else { q.note = note || 'It needs you'; q.asked = true; q.told = false; q.quietAt = null; }
+  if (how === 'finished') finish(q); else { q.how = how; q.note = note || (how === 'waiting' ? 'It waits for something' : 'It needs you'); q.asked = true; q.told = false; q.quietAt = null; }
   return true;
 }
 
-export function finish(q) { q.past.push(q.current); Object.assign(q, { current: null, began: false, note: null, asked: false, quietAt: null, told: false }); }
+export function finish(q) { q.past.push(q.current); Object.assign(q, { current: null, began: false, note: null, how: null, asked: false, quietAt: null, told: false }); }
 
 /** One look at a queue. Changes it, and returns what to do: { send: task }, { stuck: text }, { end: text } or null.
  *  `tasks`: the open board tasks of this robot; `listens`: whether its mod reports. */
@@ -34,7 +34,7 @@ export function step(q, { session, tasks, limits, listens, now }) {
     return now - q.goneAt > GONE_MS ? { end: 'its session was closed' } : null;
   }
   q.goneAt = null;
-  if (session.state === 'working') { if (q.current !== null) { q.began = true; if (!q.asked) q.note = null; } q.quietAt = null; q.told = false; return null; }
+  if (session.state === 'working') { if (q.current !== null) { q.began = true; if (!q.asked) q.note = q.how = null; } q.quietAt = null; q.told = false; return null; }
   if (session.state === 'needs') { if (q.current !== null) q.began = true; q.quietAt = null; return null; } // the robot itself says so
   if (now - session.since < IDLE_MS) return null;
   q.asked = false; // its turn is over: the reason it gave stands until it works again
@@ -56,7 +56,7 @@ export function step(q, { session, tasks, limits, listens, now }) {
   const tight = tightLimit(limits);
   if (tight) { q.note = `Your ${tight.name} limit is ${Math.round(tight.pct)}% used. Goes on after it resets`; return null; }
   if (!listens) { q.note = 'Its session does not answer'; return null; }
-  Object.assign(q, { current: next.num, sentAt: now, began: false, note: null, quietAt: null, told: false });
+  Object.assign(q, { current: next.num, sentAt: now, began: false, note: null, how: null, quietAt: null, told: false });
   return { send: next };
 }
 

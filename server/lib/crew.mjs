@@ -160,11 +160,12 @@ Read the task and its note on the board first and move it to doing, then follow 
 ${REPORT}`;
 
 /** What a Review can look for; the skill `review-project` of the robots mod says how. */
-export const REVIEWS = ['bugs', 'security', 'features', 'speed', 'tests', 'design', 'simpler', 'everything'];
+/** What the Review buttons ask for: angles of the skill review-project that read the same code. The pane has the same list. */
+export const REVIEWS = ['bugs security tests', 'speed simpler', 'design features', 'everything'];
 
-export const reviewPrompt = (angle, project, skill) => `I pressed Review in the Robots pane: review this project (${project}) for "${angle}".
+export const reviewPrompt = (angle, project, skill) => `I pressed Review in the Robots pane: review this project (${project}) for "${angle.replaceAll(' ', ', ')}".
 
-Use the skill robots:review-project with the argument ${angle}. If this session doesn't have it, read ${skill} and follow it. It only adds up to 10 to-dos to the board and changes no code.`;
+Use the skill robots:review-project with the argument "${angle}". If this session doesn't have it, read ${skill} and follow it. It only adds up to 10 to-dos to the board and changes no code.`;
 
 export const goOnPrompt = (t) => `I pressed Continue in the Robots pane, for task #${t.num} of the ${t.project} board: ${t.title}
 

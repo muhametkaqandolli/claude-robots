@@ -1,12 +1,12 @@
 ---
 name: review-project
-description: Reviews the project of this session from one angle (bugs, security, features, speed, tests, design, simpler code, or everything) and adds what it finds to the project's to-do list, at most 10 items with priority and impact. Changes no code. Use when the Robots pane's Review button asks for it, or the person runs /robots:review-project.
-argument-hint: bugs | security | features | speed | tests | design | simpler | everything
+description: Reviews the project of this session from one or more angles (bugs, security, features, speed, tests, design, simpler code, or everything) and adds what it finds to the project's to-do list, at most 10 items with priority and impact. Changes no code. Use when the Robots pane's Review button asks for it, or the person runs /robots:review-project.
+argument-hint: one or more of bugs security features speed tests design simpler, or everything
 ---
 
 # Review the project, suggest to-dos
 
-The angle is in the arguments or the prompt; without one, take `everything`.
+The angles are in the arguments or the prompt, one or more; without any, take `everything`.
 
 This only looks. Change no file, branch, setting or data, install nothing, and call no paid or outside service. Do it yourself, without subagents. Never open `.env` files or keys, and never write a secret into a to-do.
 
@@ -15,7 +15,7 @@ This only looks. Change no file, branch, setting or data, install nothing, and c
 - Read its CLAUDE.md and README, then its structure and the last 20 commits.
 - Read its whole board with `mcp__robots__board` and `project` set to this project (its folder's name; `mods` for ~/.claude/mods). What is on it, done tasks included, is not suggested again.
 
-## 2. Look from the angle
+## 2. Look from each angle
 
 | Angle | Look for |
 | --- | --- |
@@ -28,16 +28,16 @@ This only looks. Change no file, branch, setting or data, install nothing, and c
 | `simpler` | Code that is doubled, dead or harder than its job. |
 | `everything` | The most important finds of all of these. |
 
-Start where a mistake would hurt most. Check each find in the code before it counts: read the place, and follow it to where it goes wrong. A guess is not a to-do.
+With more than one angle, look from each of them while you read the same code. Start where a mistake would hurt most. Check each find in the code before it counts: read the place, and follow it to where it goes wrong. A guess is not a to-do.
 
 ## 3. Add the to-dos
 
-At most **10**, best first. Fewer is fine, none is fine; never fill up the list. Put small finds with one cause into one to-do.
+At most **10** for all angles together, best first, whichever angle they come from. Fewer is fine, none is fine; never fill up the list. Put small finds with one cause into one to-do.
 
 Add each with `mcp__robots__task_add`:
 
 - `title`: what to do, in plain words, at most 70 characters
-- `project`: this project; `status`: `todo`; `ref`: `review: <angle>`
+- `project`: this project; `status`: `todo`; `ref`: `review: <the angle it came from>`
 - `kind`: `fix` for something wrong, `feature` for something new
 - `priority`: how soon. `high`: it hurts now, or can at any time. `medium`: soon. `low`: when there is time.
 - `impact`: how much it changes for the people who use it. `high`: most of them, or their data or money. `medium`: some of them, or often. `low`: few notice.

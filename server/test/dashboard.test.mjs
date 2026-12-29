@@ -507,7 +507,7 @@ test('a robot says why it stopped, and Continue does not start it over', async (
   assert.match(prompt, /^I pressed Continue[^]*don't start it over/); assert.doesNotMatch(prompt, /move it to doing/);
 });
 
-test('to-dos come by priority, then impact; a review goes to a free robot with an angle we know', async (t) => {
+test('to-dos come by priority, then impact; a review goes to a free robot with angles we know', async (t) => {
   const task = (num, priority, impact) => ({ num, project: 'web-shop', title: `T${num}`, status: 'todo', rank: num, priority, impact });
   const file = (status) => JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: 1, status, hostSessionId: 'local_1' });
   const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'low'), task(2), task(3, 'high', 'medium'), task(4, 'medium', 'high'), task(5, 'high', 'high'), task(6, 'urgent')] }), 'sessions/1.json': file('idle') }, t);
@@ -515,12 +515,12 @@ test('to-dos come by priority, then impact; a review goes to a free robot with a
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
   const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
   const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json(), review = async (angle, ...more) => (await post('review', { robot: 'local_1', angle }, ...more)).status;
-  assert.equal(await review('bugs'), 409, 'not listening');
+  assert.equal(await review('everything'), 409, 'not listening');
   const { tasks } = await report();
   assert.deepEqual(tasks.map((x) => x.num), [5, 3, 4, 2, 6, 1]); assert.deepEqual([tasks[0].priority, tasks[1].impact, tasks[4].priority], ['high', 'medium', null]);
-  assert.deepEqual([await review('bugs', {}), await review('rm -rf'), await review('security')], [403, 400, 204]);
-  assert.match((await report()).prompt, /this project \(web-shop\) for "security"[^]*robots:review-project[^]*\/skills\/review-project\/SKILL\.md/);
-  await fs.writeFile(path.join(dir, 'sessions/1.json'), file('busy')); assert.equal(await review('bugs'), 409, 'it is busy');
+  assert.deepEqual([await review('everything', {}), await review('rm -rf'), await review('bugs security tests')], [403, 400, 204]);
+  assert.match((await report()).prompt, /this project \(web-shop\) for "bugs, security, tests"[^]*robots:review-project with the argument "bugs security tests"[^]*\/skills\/review-project\/SKILL\.md/);
+  await fs.writeFile(path.join(dir, 'sessions/1.json'), file('busy')); assert.equal(await review('everything'), 409, 'it is busy');
 });
 
 test('a task that a session starts itself goes to its robot', async (t) => {

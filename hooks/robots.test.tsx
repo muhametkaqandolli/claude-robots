@@ -223,8 +223,9 @@ test('Review asks what to look for, and only a free robot of a project has it', 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'review:local_me' })
-  await ui.press({ key: 'look:security' })
-  expect(sent.decided).toEqual([['review', { robot: 'local_me', angle: 'security' }]])
+  for (const name of ['Bugs & security', 'Speed & simpler code', 'Design & features', 'Everything']) expect(await ui.find({ type: 'Button', text: name })).toBeDefined()
+  await ui.press({ key: 'look:bugs' })
+  expect(sent.decided).toEqual([['review', { robot: 'local_me', angle: 'bugs security tests' }]])
   expect(await ui.find({ key: 'give:2' })).toBeDefined() // the project's to-dos are open for the finds
   for (const [s, p] of [['working', 'web-shop'], ['needs', 'web-shop'], ['resting', 'general']]) {
     state = s!; project = p!

@@ -57,7 +57,7 @@ Names and to-dos are edited in the Robots pane; the website only shows them. Bot
 
 - **Names:** a named robot stays when its session isn't running, asleep; a click opens that session again. An empty name lets it go.
 - **To-dos:** the open tasks of the board. Give one to a robot and press Start: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
-- **Review:** a free robot of a project has a Review button: pick bugs, security, features, speed, tests, design, simpler code or everything. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
+- **Review:** a free robot of a project has a Review button: pick Bugs & security (missing tests too), Speed & simpler code, Design & features, or Everything. For a single topic, type `/robots:review-project security` in the session. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in the queue too; one without labels counts as medium.
 - **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.
 - **You are here:** the robot of the session you have open comes first, with a white frame.

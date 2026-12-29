@@ -174,6 +174,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         const clean = typeof name === 'string' ? name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
         if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean) || (brief != null && typeof brief !== 'string')) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
         const folder = `${projectsDir}/${clean}`;
+        await fs.mkdir(projectsDir, { recursive: true }); // none on a new computer
         try { await fs.mkdir(folder); } catch (e) { if (e.code === 'EEXIST') return send(409, 'text/plain', `${folder} is there already. Pick it under New session.`); throw e; }
         await new Promise((done) => execFile('git', ['init', '-q', '-b', 'main', folder], { windowsHide: true }, (e) => { if (e) console.error('git init failed:', e.message); done(); })); // the folder works without it too
         newSession(folder, brief?.trim().slice(0, 4000));

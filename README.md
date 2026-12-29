@@ -14,7 +14,7 @@ It also has a page at <http://localhost:4600> with the same robots and your toke
 
 ## Set up
 
-It needs Windows, the Claude app and Node 20 or newer. There is nothing else to install: the server comes with the mod and starts by itself.
+It needs Windows, the Claude app and Node 20 or newer. Steps 1 and 2 also need the `claude` command (Claude Code for the terminal), which the app alone does not bring. There is nothing else to install: the server comes with the mod and starts by itself.
 
 1. `claude plugin marketplace add <this folder>`
 2. `claude plugin install robots@claude-robots`

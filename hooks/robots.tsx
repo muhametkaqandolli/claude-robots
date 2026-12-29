@@ -38,7 +38,7 @@ const COLOR: Record<RobotState, string> = { working: 'suggestion', needs: 'warni
 const TONE: Record<RobotPr['tone'], string> = { good: 'success', busy: 'suggestion', warning: 'warning', critical: 'error', quiet: 'inactive' }
 
 /** What a Review can look for, as the server and the skill review-project know it. */
-const REVIEWS = [['bugs', 'Bugs'], ['security', 'Security'], ['features', 'New features'], ['speed', 'Speed'], ['tests', 'Missing tests'], ['design', 'Design'], ['simpler', 'Simpler code'], ['everything', 'Everything']] as const
+const REVIEWS = [['bugs security tests', 'Bugs & security'], ['speed simpler', 'Speed & simpler code'], ['design features', 'Design & features'], ['everything', 'Everything']] as const
 
 /** A to-do its robot is on right now. */
 const LIVE: RobotTask['now'][] = ['sent', 'working', 'needs']
@@ -592,7 +592,7 @@ export const register: Register = on => {
                   ? <Box flexDirection="column" gap={0.4}>
                       <Text wrap="wrap">What should it look for in {s.project}? It adds up to 10 to-dos and changes no code.</Text>
                       <Box gap={1} flexWrap="wrap">
-                        {REVIEWS.map(([angle, name]) => <Button key={`look:${angle}`} onPress={() => void (async () => {
+                        {REVIEWS.map(([angle, name]) => <Button key={`look:${angle.split(' ')[0]}`} onPress={() => void (async () => {
                           await update($, reviewingAtom, () => null)
                           await update($, projectAtom, () => s.project) // where they will show
                           await decide($, 'review', { robot: s.key, angle })

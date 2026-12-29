@@ -102,6 +102,18 @@ test('only what was added is read, half-written and broken lines do no harm', as
   assert.equal(stats(logs, { now: NOW }).totals.today.output, 150);
 });
 
+test('known logs are read every round, new ones are looked for every 10 seconds, and a removed one stops nothing', async (t) => {
+  const { dir, logs } = await setup({ 'projects/p/a.jsonl': [answer('m1', NOW)], 'projects/p/gone.jsonl': [answer('m2', NOW)] }, t);
+  const today = () => stats(logs, { now: NOW }).totals.today.output, at = Date.now();
+  await fs.writeFile(path.join(dir, 'projects/p/new.jsonl'), answer('m3', NOW) + '\n');
+  await fs.rm(path.join(dir, 'projects/p/gone.jsonl'));
+  await fs.appendFile(path.join(dir, 'projects/p/a.jsonl'), answer('m4', NOW, { out: 7 }) + '\n');
+  await logs.scan(at + 2000);
+  assert.equal(today(), 207, 'the known one is up to date, the folders are not listed again');
+  await logs.scan(at + 11_000);
+  assert.equal(today(), 307, 'the new one is found');
+});
+
 test('no logs at all gives an empty page, not an error', async (t) => {
   const { logs } = await setup({}, t);
   const s = stats(logs, { days: 0, now: NOW });

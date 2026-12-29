@@ -13,6 +13,7 @@ const PANE = 'robots'
 const FEW = 5
 const EVERY_MS = 3000
 const START_AGAIN_MS = 60_000
+const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer.'
 
 const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
 const problemAtom = atom({ plugin: 'robots', key: 'problem' } as const, null)
@@ -81,6 +82,7 @@ let waits: Wait[] = []
 let limits: { at: number; five: RobotLimit | null; week: RobotLimit | null } | null = null
 let seen = false
 let startedAt = -Infinity
+let cantStart = false
 let lastAlert: number | null = null
 let asking = false
 let again = false
@@ -118,8 +120,10 @@ async function startServer($: EngineInterface) {
   const now = await $.clock.now()
   if (now - startedAt < START_AGAIN_MS) return
   startedAt = now
-  await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+  const { exitCode } = await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
     `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList '"${$.plugin.root.replace(/'/g, "''")}/${SERVER}"','--idle-exit','10'`])
+  if (exitCode !== 0) throw new Error('no Node') // Start-Process found nothing to start
+  cantStart = false
 }
 
 /** Tells the dashboard about this session and gets everyone's robots back. */
@@ -166,10 +170,11 @@ async function report($: EngineInterface) {
   } catch {
     if (seen) { // where nobody looks at the pane, nothing is started for it
       try {
-        await update($, problemAtom, () => 'Starting the dashboard server…')
+        await update($, problemAtom, () => (cantStart ? NO_NODE : 'Starting the dashboard server…'))
         await startServer($)
       } catch {
-        await update($, problemAtom, () => 'Could not start the dashboard server. It needs Node 20 or newer.')
+        cantStart = true
+        await update($, problemAtom, () => NO_NODE)
       }
     }
   } finally {
@@ -599,7 +604,7 @@ export const register: Register = on => {
         })}
         <Box flexDirection="column">
           <Button key="new" onPress={() => void update($, openingAtom, is => !is)}>{opening ? 'No new session' : 'New session'}</Button>
-          {opening && Select && view.folders.length > 0 && <Select key="folder" label="In" value="" options={[{ value: '', label: 'Pick a project…' }, ...view.folders.map(f => ({ value: f, label: f.split('/').pop() ?? f })), { value: ELSEWHERE, label: 'Another folder…' }]} onSelect={f => { if (f) startIn(f === ELSEWHERE ? '' : f) }} />}
+          {opening && Select && <Select key="folder" label="In" value="" options={[{ value: '', label: 'Pick a project…' }, ...view.folders.map(f => ({ value: f, label: f.split('/').pop() ?? f })), { value: ELSEWHERE, label: 'Another folder…' }]} onSelect={f => { if (f) startIn(f === ELSEWHERE ? '' : f) }} />}
           {opening && Input && <Input key="project" placeholder="Or a new project: its name" submitLabel="make" onSubmit={name => void (async () => {
             await update($, openingAtom, () => false)
             await decide($, 'project', { name })

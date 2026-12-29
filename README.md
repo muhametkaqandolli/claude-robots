@@ -107,3 +107,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it.
 - Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin.
+
+## License
+
+[MIT](LICENSE)

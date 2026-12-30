@@ -340,7 +340,7 @@ export const register: Register = on => {
     const said = e as unknown as { outcome?: string; note?: string }
     if (!['finished', 'waiting', 'needs_you'].includes(said.outcome ?? '')) return { deny: 'outcome must be "finished", "waiting" or "needs_you"' }
     try {
-      const { text } = await post($, 'outcome', { session: await $.session.id(), outcome: said.outcome, note: said.note })
+      const { text } = await post($, 'outcome', { session: await $.session.id(), outcome: said.outcome, note: said.note?.slice(0, 200) })
       return { result: text }
     } catch {
       return { result: 'The dashboard server does not answer, so the pane does not show it. Tell the user how the task ended.' }

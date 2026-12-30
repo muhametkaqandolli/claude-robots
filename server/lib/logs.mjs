@@ -6,6 +6,7 @@ import { prLink } from './prs.mjs';
 import { Steps } from './steps.mjs';
 
 const CHUNK = 8 * 1024 * 1024;
+const LIST_MS = 10_000; // listing every folder costs ten times as much as asking the known logs for their size
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
 export function localDay(ms) {
@@ -61,6 +62,8 @@ export function hookLabel(command) {
 const BOOKKEEPING = /^mcp__(ccd_turn|usage-band)__|^ToolSearch$/;
 
 export class Logs {
+  #names = []; #listedAt = -Infinity;
+
   constructor({ root, projectsDir }) {
     this.root = root;
     this.projectsDir = projectsDir;
@@ -73,24 +76,23 @@ export class Logs {
   }
 
   /** Reads what is new. Calls made while one runs share it. */
-  scan() {
-    this.scanning ??= this.#scan().finally(() => { this.scanning = null; });
+  scan(now = Date.now()) {
+    this.scanning ??= this.#scan(now).finally(() => { this.scanning = null; });
     return this.scanning;
   }
 
-  async #scan() {
-    let names = [];
-    try { names = await fs.readdir(this.root, { recursive: true }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    for (const name of names) {
-      if (!name.endsWith('.jsonl')) continue;
-      const file = path.join(this.root, name);
-      try { await this.#readFile(file, name); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'EBUSY') throw e; }
+  async #scan(now) {
+    const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY') throw e; return null; };
+    if (now - this.#listedAt >= LIST_MS) {
+      this.#names = (await fs.readdir(this.root, { recursive: true }).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      this.#listedAt = now;
     }
+    const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { name, file, st: await fs.stat(file).catch(missing) }; }));
+    for (const { name, file, st } of found) if (st) await this.#readFile(file, name, st).catch(missing);
     this.ready = true;
   }
 
-  async #readFile(file, name) {
-    const st = await fs.stat(file);
+  async #readFile(file, name, st) {
     let f = this.files.get(file);
     if (!f) {
       const parts = name.split(/[\\/]/), at = parts.indexOf('subagents');

@@ -157,7 +157,7 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/outcome') { // the session's own word, through its mod's tool
-        const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = json() ?? {}; // `finished`: from a session that has not reloaded the mod yet
+        const { session, outcome: how, note } = json() ?? {};
         if (!OUTCOMES.includes(how) || (note != null && typeof note !== 'string')) return send(400, 'text/plain', `outcome must be one of ${OUTCOMES.join(', ')}`);
         const sessions = await running(), s = sessions.find((x) => x.id === session), why = note?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
         if (s && outcome(crew.queues.get(s.key), { how, note: why })) {

@@ -488,8 +488,6 @@ test('names keep a robot while it sleeps, and tasks follow the board', async (t)
   assert.deepEqual(await c.tasks(), []);
   assert.doesNotMatch(await fs.readFile(files.file, 'utf8'), /"1"/, 'a done task leaves its robot');
   await c.rename(robot, ' '); assert.deepEqual(await (await again()).asleep([]), []);
-  await c.rename({ ...robot, project: 'web-shop', home: undefined }, 'old'); // as an older version kept it
-  assert.equal((await (await again()).asleep([]))[0].home, 'web-shop');
   c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW), c.collect('s', NOW)], ['hi', null]);
   c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
 });
@@ -620,7 +618,7 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   assert.equal((await queue('run')).status, 409, 'not listening');
   await report(); assert.equal((await queue('run')).status, 409, 'no to-dos');
   for (const task of [1, 2, 3]) await post('assign', { task, robot: 'local_1' });
-  assert.equal((await post('outcome', { session: 'app', finished: true })).status, 409, 'no queue');
+  assert.equal((await post('outcome', { session: 'app', outcome: 'finished' })).status, 409, 'no queue');
   assert.deepEqual([(await post('queue', { robot: 'local_1', action: 'run' }, {})).status, (await queue('fly')).status, (await post('outcome', { session: 'app' })).status], [403, 400, 400]);
   assert.equal((await queue('run')).status, 204);
   assert.match((await until((r) => r.prompt)).prompt, /^Task #1 of the web-shop board, from the queue/);
@@ -632,7 +630,7 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   server.close(); server.closeAllConnections(); server = await run();
   assert.deepEqual((await report()).sessions[0].queue.current, 1, 'kept over a restart');
   assert.equal(await nowOf1(), 'waiting', 'its word too');
-  assert.equal((await post('outcome', { session: 'app', finished: true })).status, 200, 'the words of an older mod');
+  assert.equal((await post('outcome', { session: 'app', outcome: 'finished' })).status, 200);
   assert.match((await until((r) => r.prompt)).prompt, /^Task #2/);
   await queue('skip'); assert.match((await until((r) => r.prompt)).prompt, /^Task #3/);
   await queue('stop'); assert.equal((await report()).sessions[0].queue, null);
@@ -725,6 +723,16 @@ test('a task goes only to a session in its own project folder', async (t) => {
   const r = await (await post('report', { session: 's1', waiting: [], limits: null })).json();
   assert.deepEqual([1, 5].map((n) => r.tasks.find((x) => x.num === n).robot), [null, null]);
   assert.deepEqual(r.sessions.map((s) => [s.id, s.project, s.home]).sort(), [['s1', 'general', null], ['s2', 'Web-Shop', 'Web-Shop'], ['s3', 'bakery', 'bakery'], ['s4', 'web-shop', null], ['s5', 'general', null]]);
+  // the pane takes the answer as it is
+  const whole = (x, keys) => assert.deepEqual(keys.split(' ').filter((k) => x[k] === undefined), [], JSON.stringify(x));
+  whole(r, 'sessions tasks folders today limits tight sound alerts prompt');
+  for (const x of r.tasks) whole(x, 'num project title status now why priority impact robot');
+  await post('name', { robot: 'local_2', name: 'Memi' });
+  await fs.rm(path.join(dir, 'sessions/2.json')); // it sleeps
+  const all = (await (await post('report', { session: 's1', waiting: [], limits: null })).json()).sessions;
+  assert.deepEqual([all.length, all.filter((s) => s.asleep).map((s) => s.home)], [5, ['Web-Shop']]);
+  for (const x of all) whole(x, 'id key name asleep helpers reload context queue title project home state waits doing link step pr branch');
+  await fs.writeFile(path.join(dir, 'sessions/2.json'), session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1')['sessions/2.json']);
   for (const id of ['s4', 's5']) await post('report', { session: id, waiting: [], limits: null });
   for (const [task, robot] of [[1, 'local_4'], [4, 'local_1'], [4, 'local_5']]) assert.equal((await post('assign', { task, robot })).status, 409, `${task} to ${robot}`); // a copy elsewhere; general has no folder
   assert.deepEqual([(await post('start', { task: 5 })).status, (await post('queue', { robot: 'local_4', action: 'run' })).status], [409, 409]);

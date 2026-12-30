@@ -40,7 +40,6 @@ const EMPTY: Record<BoardStatus, string> = {
   done: 'Nothing done yet.',
 }
 const SPARK = ['✦', '✧', '✶', '✷', '✸', '★', '✸', '✷']
-const SPIN = ['◐', '◓', '◑', '◒']
 
 const rules = (home: string | null) => ({
   id: 'robots:board',
@@ -127,7 +126,6 @@ const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, 
 let lastMtime = 0
 let writing: Promise<unknown> = Promise.resolve()
 let ticker: { cancel: () => void } | undefined
-let ticks = 0
 let busy = false
 
 async function today($: EngineInterface) {
@@ -211,7 +209,7 @@ async function poll($: EngineInterface) {
   }
 }
 
-/** Runs the animation clock while something moves: the progress bar, a burst, a spinner. */
+/** Runs the animation clock while something moves: the progress bar or a burst. A task in progress has a still sign, else the clock would never stop. */
 function kick($: EngineInterface) {
   if (ticker) return
   ticker = $.clock.every(120, () => void frame($))
@@ -221,7 +219,6 @@ async function frame($: EngineInterface) {
   if (busy) return
   busy = true
   try {
-    ticks++
     const now = await $.clock.now()
     const { tasks } = await current($, await read($, tasksAtom))
     const c = counts(tasks)
@@ -230,7 +227,7 @@ async function frame($: EngineInterface) {
     const effects = await read($, effectsAtom)
     const live = effects.filter(x => x.until > now)
     const isSettled = Math.abs(target - shown) < 0.05
-    if (isSettled && live.length === 0 && c.doing === 0) {
+    if (isSettled && live.length === 0) {
       ticker?.cancel()
       ticker = undefined
       if (effects.length) await update($, effectsAtom, () => [])
@@ -239,9 +236,7 @@ async function frame($: EngineInterface) {
     }
     if (!isSettled) await update($, shownAtom, s => (Math.abs(target - s) < 0.5 ? target : s + (target - s) * 0.2))
     if (live.length !== effects.length) await update($, effectsAtom, () => live)
-    // a lone spinner turns every third tick; a burst or the bar every tick
-    if (isSettled && live.length === 0 && ticks % 3 !== 0) return
-    await update($, frameAtom, f => (f + 1) % 840)
+    await update($, frameAtom, f => (f + 1) % SPARK.length)
   } finally {
     busy = false
   }
@@ -395,7 +390,6 @@ export const register: Register = on => {
     const row = (t: BoardTask) => {
       const fx = effects.find(x => x.id === t.id && x.until > now)
       const glyph = fx?.kind === 'done' ? (SPARK[frame % SPARK.length] ?? '✦')
-        : t.status === 'doing' ? (SPIN[Math.floor(frame / 3) % SPIN.length] ?? '◐')
         : GLYPH[t.status]
       const isOpen = selected === t.id
       const tag = KIND_TAG[t.kind]

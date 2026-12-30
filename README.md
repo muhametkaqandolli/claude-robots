@@ -41,7 +41,7 @@ After a change to `projects` or `board`: `/reload-plugins`, and stop the server 
 ## Privacy
 
 - The server answers only on this computer, and only your own Windows account: the mod and the server share a key, `~/.claude/robots/key`, that no other account can read, and prove it to each other with every call (`server/lib/key.mjs`, `hooks/proof.ts`). The mod tells the server nothing before that. The page has a key of its own, which can look and open a session, nothing else, and ends with the server. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
-- It reads `~/.claude/projects` (logs) and `~/.claude/sessions` (what runs now), and never writes there. Commands are never shown, only their description.
+- It reads `~/.claude/projects` (logs) and `~/.claude/sessions` (what runs now), and never writes there. Commands are never shown, only their description; of a hook, only its script or program.
 - **For this repo:** `node tools/personal.mjs --all` finds home folders, email addresses and your own private words, one per line in `~/.claude/robots/private-words.txt`. Switch it on for every commit with `git config core.hooksPath .githooks`.
 
 ## Good to know

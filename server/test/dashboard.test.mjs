@@ -794,7 +794,15 @@ test('labels are short and never show a command', () => {
   assert.equal(describeTool('Edit', { file_path: 'C:\\a\\b.ts' }), 'Editing b.ts');
   assert.equal(toolLabel('mcp__0ea9df73-0d8e-4c9a__create'), 'create');
   assert.equal(toolLabel('mcp__robots__board'), 'board (robots)');
-  assert.equal(hookLabel('sh "${CLAUDE_PLUGIN_ROOT}/scripts/nsit-hook" Stop'), 'nsit-hook');
+  for (const [command, label] of [
+    ['sh "${CLAUDE_PLUGIN_ROOT}/scripts/nsit-hook" Stop', 'nsit-hook'], ['sh ${CLAUDE_PLUGIN_ROOT}/scripts/nsit-hook Stop', 'nsit-hook'],
+    ['"$CLAUDE_PROJECT_DIR"/.claude/hooks/check.sh --fast', 'check.sh'], ['node "C:\\my tools\\guard.mjs"', 'guard.mjs'], ['cd /work && python3 -u lint.py; true', 'lint.py'],
+    ['powershell -ExecutionPolicy Bypass -File C:\\x\\say.ps1', 'say.ps1'], ['"C:\\Program Files\\nodejs\\node.exe" run', 'node'], ['npx prettier --check .', 'npx'], ['callback', 'built-in or plugin callback'], ['', null], [undefined, null],
+  ]) assert.equal(hookLabel(command), label, command);
+  for (const command of ['curl -H "Authorization: Bearer TOK3N" https://x.example', 'curl "https://x.example/hook/TOK3N"', 'curl https://x.example/TOK3N.js', 'API_KEY=TOK3N notify', 'API_KEY="a/TOK3N.js" notify', 'TOKEN=TOK3N', '$env:KEY="TOK3N"; notify',
+    'bash -c "curl https://x.example/TOK3N"', "sh -c 'echo a/TOK3N | send'", 'notify --key TOK3N', 'notify --key=a/TOK3N.js', '(echo TOK3N)', 'node -e "send(\'TOK3N\')"', 'echo "TOK3N', 'TOK3N'.repeat(20)]) assert.doesNotMatch(hookLabel(command), /TOK3N/, command);
+  assert.equal(hookLabel('API_KEY=TOK3N notify'), 'notify');
+  assert.equal(hookLabel('(echo TOK3N)'), 'a command');
   assert.equal(projectOf('C:\\projects', 'C:/projects'), 'general');
   assert.equal(projectOf('C:\\projects-old\\x', 'C:/projects'), 'x');
   assert.equal(projectOf(undefined, 'C:/projects'), 'unknown');

@@ -56,13 +56,18 @@ export function toolLabel(name) {
   return /^[0-9a-f]{8}-/.test(m[1]) ? m[2] : `${m[2]} (${m[1].replace(/^plugin_/, '').replace(/_/g, ' ')})`;
 }
 
-/** A hook's command, shortened to the script it runs. */
+const SHELLS = /^(?:ba|z|da)?sh$|^(?:node|bun|deno|python3?|py|pwsh|powershell|ruby|perl)$/i;
+
+/** What a hook runs: its script's file name, else the program's name. Never more of the command, which could hold a secret. */
 export function hookLabel(command) {
   if (!command || command === 'callback') return command ? 'built-in or plugin callback' : null;
-  const script = /([\w.-]+)\.(?:sh|mjs|cjs|js|py|ps1|ts)\b/.exec(command);
-  if (script) return script[0];
-  const quoted = /\/([\w.-]+)"/.exec(command);
-  return quoted ? quoted[1] : command.slice(0, 40);
+  const words = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"';|&])+/g) ?? []).map((w) => w.replace(/["']/g, ''))
+    .filter((w) => !/^(?:-|[$\w:]+=)|:\/\//.test(w)); // no options, no KEY=value, no links
+  const files = words.map((w) => w.split(/[\\/]/).pop()), script = files.find((f) => /^[\w.-]+\.(?:sh|mjs|cjs|js|py|ps1|ts)$/.test(f));
+  if (script) return script;
+  const program = files[0]?.replace(/\.exe$/i, '') ?? '';
+  const run = SHELLS.test(program) && /^[^\s]*[\\/][\w.-]+$/.test(words[1] ?? '') ? files[1] : program; // a script without an ending
+  return /^[\w.-]{1,30}$/.test(run) ? run : 'a command';
 }
 
 // The app's own bookkeeping, not work: left out of the tool ranking.

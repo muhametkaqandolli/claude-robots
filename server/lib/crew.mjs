@@ -148,7 +148,7 @@ export function nowOf(task, { session, started, queue, robotTasks, now = Date.no
   if (session.state === 'working' || session.state === 'needs') return session.state;
   if (its.said) return SAID[its.said.outcome];
   if (now - its.got < BEGIN_MS) return 'sent';
-  if (task.status === 'waiting') return 'waiting';
+  if (task.status === 'waiting' || session.waits) return 'waiting';
   return session.state === 'failed' ? 'failed' : 'paused';
 }
 

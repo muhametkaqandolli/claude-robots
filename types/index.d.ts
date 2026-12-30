@@ -1,7 +1,7 @@
 export type RobotState = 'working' | 'needs' | 'done' | 'failed' | 'resting'
 
 /** One running session, as the dashboard server describes it. */
-export type RobotSession = { id: string; /** Stays the same across restarts. */ key: string; /** The name you gave it. */ name: string | null; /** Named, but its session isn't running. */ asleep: boolean; helpers: RobotHelper[]; /** Plugins that changed since this session loaded them. */ reload: string[]; /** How full its context is, in percent; null when unknown. */ context: number | null; /** Its running queue of to-dos. */ queue: RobotQueue | null; title: string; project: string; state: RobotState; /** Its turn ended, but it waits for something else than you. */ waits: boolean; doing: string; link: string | null; step: RobotStep | null; pr: RobotPr | null; branch: string | null }
+export type RobotSession = { id: string; /** Stays the same across restarts. */ key: string; /** The name you gave it. */ name: string | null; /** Named, but its session isn't running. */ asleep: boolean; helpers: RobotHelper[]; /** Plugins that changed since this session loaded them. */ reload: string[]; /** How full its context is, in percent; null when unknown. */ context: number | null; /** Its running queue of to-dos. */ queue: RobotQueue | null; title: string; project: string; state: RobotState; /** Its turn ended, but it waits for something else than you, such as a command in the background. */ waits: boolean; doing: string; link: string | null; step: RobotStep | null; pr: RobotPr | null; branch: string | null }
 
 /** `current`: the task it works on; `left`: how many come after it; `note`: why it waits. */
 export type RobotQueue = { current: number | null; left: number; done: number; note: string | null }

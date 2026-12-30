@@ -51,7 +51,7 @@ export class Crew {
       if (r && ['id', 'title', 'project', 'home', 'link'].some((k) => r[k] !== s[k])) { Object.assign(r, { id: s.id, title: s.title, project: s.project, home: s.home, link: s.link }); changed = true; }
     }
     if (changed) await this.#save();
-    return [...this.#robots].filter(([key, r]) => r.link && !running.some((s) => s.key === key)).map(([key, r]) => ({ key, home: r.project, ...r })); // one kept by an older version has no home yet
+    return [...this.#robots].filter(([key, r]) => r.link && !running.some((s) => s.key === key)).map(([key, r]) => ({ key, ...r }));
   }
 
   /** The open tasks of the board, each with the robot it was given to. Only ever reads the board. */
@@ -159,7 +159,6 @@ export const taskPrompt = (t) => `I pressed Start on this task in the Robots pan
 Read the task and its note on the board first and move it to doing, then follow the project's own CLAUDE.md.
 ${REPORT}`;
 
-/** What a Review can look for; the skill `review-project` of the robots mod says how. */
 /** What the Review buttons ask for: angles of the skill review-project that read the same code. The pane has the same list. */
 export const REVIEWS = ['bugs security tests', 'speed simpler', 'design features', 'everything'];
 

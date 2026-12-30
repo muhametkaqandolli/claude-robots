@@ -23,8 +23,8 @@ const VIEW = {
   sound: false,
   limits: { five: { pct: 62.4, resetsAt: '2026-12-29T00:30:00Z', runsOutAt: Date.parse('2026-12-28T23:00:00Z') }, week: { pct: 49, resetsAt: '2027-01-01T20:00:00Z' } },
 }
-/** Every session runs in its project's own folder, unless a test says otherwise. */
-const withHomes = (v: any) => ({ ...v, sessions: v.sessions.map((s: any) => ({ home: s.project, ...s })) })
+/** What the server always says too; every session runs in its project's own folder, unless a test says otherwise. */
+const whole = (v: any) => ({ ...v, sessions: v.sessions.map((s: any) => ({ home: s.project, waits: false, step: null, pr: null, branch: null, ...s })), tasks: v.tasks.map((t: any) => ({ now: t.status, why: null, priority: null, impact: null, ...t })) })
 const LIMITS = [{ kind: 'five_hour', percentUsed: 12.4, resetsAt: '2026-12-29T00:30:00Z' }]
 let platform = 'windows'
 
@@ -102,7 +102,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     }
     if (e.url.endsWith('/api/hello')) return reply('')
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
-    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...withHomes(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
+    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)
@@ -227,12 +227,12 @@ test('a given to-do leaves the list, and Take back is on its robot unless that w
 })
 
 test('a started to-do says what its robot does, and Start is gone meanwhile', async ($, on) => {
-  let now: string | undefined
+  let now = 'todo'
   const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
     tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, robot: 'local_other', now: t.num === 1 ? now : 'todo' })) }))
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
-  for (const [state, says, canStart] of [[undefined, 'To do', true], ['sent', 'Starting…', false], ['working', 'Working on it', false], ['needs', 'Needs you', false], ['paused', 'Stopped, your turn', true], ['failed', 'Stopped on an error', true], ['doing', 'In progress', true]] as const) {
+  for (const [state, says, canStart] of [['todo', 'To do', true], ['sent', 'Starting…', false], ['working', 'Working on it', false], ['needs', 'Needs you', false], ['paused', 'Stopped, your turn', true], ['failed', 'Stopped on an error', true], ['doing', 'In progress', true]] as const) {
     now = state
     await clock.advance(6000)
     expect(await ui.find({ type: 'Text', text: says })).toBeDefined()

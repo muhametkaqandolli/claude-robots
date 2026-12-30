@@ -173,17 +173,17 @@ async function report($: EngineInterface) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
     }
-    const got = JSON.parse(text) as RobotView & { alerts?: RobotAlert[]; prompt?: string | null }
+    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null }
     const view: RobotView = {
-      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home = project, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, home, state, waits: waits ?? false, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })), // an older server knows no home
-      tasks: got.tasks.map(t => ({ ...t, now: t.now ?? t.status, why: t.why ?? null, priority: t.priority ?? null, impact: t.impact ?? null })), // an older server knows only the status
-      folders: got.folders ?? [],
+      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch })), // not the rest, such as times, which would draw the pane anew each time
+      tasks: got.tasks,
+      folders: got.folders,
       today: got.today,
       limits: got.limits,
-      tight: got.tight ?? null,
-      sound: got.sound === true,
+      tight: got.tight,
+      sound: got.sound,
     }
-    const alerts = got.alerts ?? []
+    const { alerts } = got
     // What happened before this session listened is no news, and what happens here you see here.
     if (lastAlert !== null) for (const a of alerts) if (a.id > lastAlert && a.session !== session) $.ui.toast(a.text, { timeoutMs: a.kind === 'done' ? 6000 : 12_000 })
     lastAlert = alerts.reduce((max, a) => Math.max(max, a.id), lastAlert ?? 0)

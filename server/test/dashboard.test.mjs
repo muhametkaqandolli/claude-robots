@@ -16,11 +16,12 @@ import { Crew, nowOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
-import { Guard, pageKey, proof, readKey } from '../lib/key.mjs';
+import { Guard, pageOf, proof, readKey } from '../lib/key.mjs';
 import { createServer as realServer } from '../server.mjs';
 
-const KEY = 'a1'.repeat(32), PAGE = { 'x-robots-page': pageKey(KEY) };
-const createServer = (o) => realServer({ key: KEY, ...o });
+const KEY = 'a1'.repeat(32);
+let PAGE; // of the newest server
+const createServer = (o) => { const made = realServer({ key: KEY, ...o }); PAGE = { 'x-robots-page': made.page }; return made; };
 /** Like the mod: a call marked with x-robots-mod gets its proof, and its answer is checked. */
 async function fetch(url, { headers: { 'x-robots-mod': mod, ...headers } = {}, ...init } = {}) {
   if (!mod) return globalThis.fetch(url, { headers, ...init });
@@ -309,6 +310,7 @@ test('only this account is answered: every route wants its key, and a call count
   assert.deepEqual(await call('b2'.repeat(32)), no, 'the key of another account');
   assert.deepEqual([await call(KEY, { at: Date.now() - 31_000 }), await call(KEY, { at: Date.now() + 31_000 }), await call(KEY, { at: 'x' })], [no, no, no], 'too old, too new, no time');
   assert.deepEqual([await call(KEY, { sent: body + ' ' }), await call(KEY, { asked: '/api/sound' }), await call(KEY, { origin: 'https://evil.example' })], [no, no, no], 'another body, another route, a website');
+  assert.deepEqual(await call(KEY, { 'x-robots-proof': '\u00e9'.repeat(64) }), no, 'as long as a proof, but not in bytes');
   const nonce = crypto.randomUUID();
   assert.deepEqual([await call(KEY, { nonce }), await call(KEY, { nonce })], [[200, true, true], no], 'the same call twice');
   const get = async (route, headers) => (await globalThis.fetch(base + route, { headers })).status;
@@ -322,7 +324,20 @@ test('only this account is answered: every route wants its key, and a call count
 
 test('the server makes the same proofs as the mod', () => { // the same numbers as in hooks/proof.test.ts
   assert.equal(proof(KEY, 'ask', 'POST', '/api/start', '5', 'n', '{"name":"Čao \u2028 😀"}'), '989236f61db222fc4f739848eb209ed569887b67dcdf737203ed8aa3c19a7fbd');
-  assert.equal(pageKey(KEY), '49561223ca25794accc646a73aedbc432187937b6eb210b748503e639c3fe713');
+});
+
+test('a new server knows no call and no page from before it had the port', async (t) => {
+  const { dir } = await setup({}, t), old = createServer({ claudeDir: dir, projectsDir: 'C:/projects' }), oldPage = PAGE, before = Date.now();
+  await new Promise((r) => setTimeout(r, 20));
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects' });
+  assert.notEqual(old.page, PAGE['x-robots-page']);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const live = (headers) => globalThis.fetch(`${base}/api/live`, { headers }).then((r) => r.status);
+  const signed = (at) => { const nonce = crypto.randomUUID(); return { 'x-robots-at': String(at), 'x-robots-nonce': nonce, 'x-robots-proof': proof(KEY, 'ask', 'GET', '/api/live', String(at), nonce, '') }; };
+  assert.deepEqual([await live(signed(before)), await live(signed(Date.now())), await live(oldPage), await live(PAGE)], [403, 200, 403, 200]);
+  assert.equal(await pageOf(base, KEY), PAGE['x-robots-page']);
+  await assert.rejects(pageOf(base, 'b2'.repeat(32)), /Not our server/);
 });
 
 test('the key is made once, only this account may read it, and a broken one is not replaced', async (t) => {
@@ -779,7 +794,7 @@ test('no POST route answers without the mod\'s header, a new one included', asyn
   const { dir } = await setup({}, t), opened = [];
   const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, openInApp: (l) => opened.push(l), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
-  const source = await fs.readFile(new URL('../server.mjs', import.meta.url), 'utf8'), routes = [...new Set([...source.matchAll(/'(\/api\/\w+)'/g)].map((m) => m[1]))].filter((r) => !['/api/live', '/api/stats'].includes(r));
+  const source = await fs.readFile(new URL('../server.mjs', import.meta.url), 'utf8'), routes = [...new Set([...source.matchAll(/'(\/api\/\w+)'/g)].map((m) => m[1]))].filter((r) => !['/api/live', '/api/stats', '/api/hello', '/api/page'].includes(r));
   assert.ok(routes.length >= 10, String(routes));
   const post = async (route, headers) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${route}`, { method: 'POST', headers, body: '{}' }); return [route, r.status]; };
   for (const route of [...routes, '/api/not-made-yet']) for (const headers of [{}, { 'x-robots-mod': '1', origin: 'https://evil.example' }]) assert.deepEqual(await post(route, headers), [route, 403]);

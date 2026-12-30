@@ -2,7 +2,7 @@
 
 A mod for Claude Code. Two panes beside the chat: **Robots** shows your running sessions as robots, what each one does and which one needs you; **Tasks** is a to-do list per project that Claude keeps up to date. Give a robot a to-do and press Start.
 
-It also has a page at <http://localhost:4600> with the same robots and your token use per day, model, project, skill and tool. Open it the first time with "Open the dashboard" in the Robots pane; the browser then remembers that it is yours.
+It also has a page at <http://127.0.0.1:4600> with the same robots and your token use per day, model, project, skill and tool. Open it with "Open the dashboard" in the Robots pane: a bookmark works only until the server stops.
 
 | Robot | Means |
 |---|---|
@@ -40,7 +40,7 @@ After a change to `projects` or `board`: `/reload-plugins`, and stop the server 
 
 ## Privacy
 
-- The server answers only on this computer, and only your own Windows account: the mod and the server share a key, `~/.claude/robots/key`, that no other account can read, and prove it to each other with every call (`server/lib/key.mjs`, `hooks/proof.ts`). The page has a key of its own, which can look and open a session, nothing else. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
+- The server answers only on this computer, and only your own Windows account: the mod and the server share a key, `~/.claude/robots/key`, that no other account can read, and prove it to each other with every call (`server/lib/key.mjs`, `hooks/proof.ts`). The mod tells the server nothing before that. The page has a key of its own, which can look and open a session, nothing else, and ends with the server. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
 - It reads `~/.claude/projects` (logs) and `~/.claude/sessions` (what runs now), and never writes there. Commands are never shown, only their description.
 - **For this repo:** `node tools/personal.mjs --all` finds home folders, email addresses and your own private words, one per line in `~/.claude/robots/private-words.txt`. Switch it on for every commit with `git config core.hooksPath .githooks`.
 

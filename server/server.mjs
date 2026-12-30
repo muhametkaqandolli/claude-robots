@@ -12,7 +12,7 @@ import { Alerts } from './lib/alerts.mjs';
 import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './lib/crew.mjs';
 import { readPlace } from './lib/place.mjs';
 import { Prs } from './lib/prs.mjs';
-import { Guard, pageKey, readKey } from './lib/key.mjs';
+import { Guard, pageOf, readKey } from './lib/key.mjs';
 import { finish, newQueue, outcome, queuePrompt, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
@@ -207,6 +207,8 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
         return send(204, 'text/plain');
       }
       if (req.method !== 'GET') return send(405, 'text/plain', 'Not possible.');
+      if (url.pathname === '/api/hello') return send(200, 'text/plain', ''); // the mod asks who is there before it tells anything
+      if (url.pathname === '/api/page') return send(200, 'text/plain', guard.page);
       if (url.pathname === '/api/live') return send(200, 'application/json', JSON.stringify(await live()));
       if (url.pathname === '/api/stats') {
         const days = Number(url.searchParams.get('days') ?? 30);
@@ -237,23 +239,24 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
     if (settings.sound && fresh.length) play((fresh.find((a) => a.kind !== 'done') ?? fresh[0]).kind);
   };
   const loop = async () => { let wait = SCAN_MS; try { await loaded; await logs.scan(Date.now(), (await openSessions(sessionsDir)).map((s) => s.sessionId)); await watch(); if (!logs.ready) wait = 0; } catch (e) { console.error('Reading the logs failed:', e.message); } if (server.listening) timer = setTimeout(loop, wait); }; // closed meanwhile: it ends
-  server.on('listening', loop);
+  server.on('listening', () => { guard.opens(); loop(); });
   server.on('close', () => clearTimeout(timer));
-  return { server, logs, idleFor: () => Date.now() - lastAsked };
+  return { server, logs, page: guard.page, idleFor: () => Date.now() - lastAsked };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
   const place = readPlace(), key = await readKey(place.key);
-  const url = `http://localhost:${port}`;
-  const open = () => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [`${url}/#${pageKey(key)}`], { stdio: 'ignore' }); };
-  const { server, idleFor } = createServer({ ...place, key });
-  server.on('error', (e) => {
+  const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen
+  const open = (page) => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [`${url}/#${page}`], { stdio: 'ignore' }); };
+  const { server, idleFor, page } = createServer({ ...place, key });
+  server.on('error', async (e) => {
     if (e.code !== 'EADDRINUSE') throw e;
-    console.log(`Something already runs on port ${port}, probably this dashboard: ${url}`);
-    open();
+    const its = await pageOf(url, key).catch(() => null);
+    console.log(its ? `This dashboard runs already: ${url}` : `Port ${port} is taken by something else: an older version of this server, another program or another account's dashboard. Stop it first.`);
+    if (its) open(its);
   });
-  server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(); });
+  server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(page); });
   const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0;
   if (minutes > 0) setInterval(() => { if (idleFor() > minutes * 60_000) process.exit(0); }, 30_000).unref(); // unref: one that found the port taken ends at once; for a server the mod started: nobody looks any more
 }

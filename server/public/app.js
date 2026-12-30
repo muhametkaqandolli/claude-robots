@@ -8,7 +8,7 @@ const short = (n) => (n < 10_000 ? full(n) : new Intl.NumberFormat('en', { notat
 const date = (d, opts = { day: 'numeric', month: 'short' }) => new Date(d + 'T12:00').toLocaleDateString('en-GB', opts);
 const modelName = (m) => m?.replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1').replace(/^./, (c) => c.toUpperCase());
 
-// ---- the page's key, from the link the Robots pane opens: it shows whose dashboard this is
+// ---- the page's key, from the link the Robots pane opens: it shows whose dashboard this is, until the server stops
 
 if (/^#[0-9a-f]{64}$/.test(location.hash)) { localStorage.setItem('key', location.hash.slice(1)); history.replaceState(null, '', '/'); }
 const ask = (url, more) => fetch(url, { ...more, headers: { 'x-robots-page': localStorage.getItem('key') ?? '' } });
@@ -93,7 +93,7 @@ function drawRobots(sessions, tasks) {
 async function loadLive() {
   try {
     const r = await ask('/api/live');
-    if (r.status === 403) { $('now-sum').textContent = 'To see your dashboard, open it once with "Open the dashboard" in the Robots pane. This browser then remembers it.'; setTimeout(loadLive, 2000); return; }
+    if (r.status === 403) { $('now-sum').textContent = 'To see your dashboard, press "Open the dashboard" in the Robots pane. That is needed again each time the server has started.'; setTimeout(loadLive, 2000); return; }
     const live = await r.json();
     drawRobots(live.sessions, live.tasks);
     const when = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });

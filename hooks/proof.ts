@@ -12,6 +12,3 @@ export async function proof(key: string, ...parts: string[]): Promise<string> {
   }
   return hex(await step(0x5c, new Uint8Array(await step(0x36, text.encode(JSON.stringify(parts))))))
 }
-
-/** What the dashboard page shows in place of the key. */
-export const pageKey = (key: string) => proof(key, 'page')

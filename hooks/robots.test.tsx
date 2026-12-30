@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { pageKey, proof } from './proof'
+import { proof } from './proof'
 
 const PANE = { plugin: 'robots', component: 'Pane', requestId: 'robots', props: { title: 'Robots', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
 const one = { id: 'me', reload: [], context: null, queue: null, key: 'local_me', name: 'mod-developer', asleep: false, helpers: [{ id: 'h1', type: 'reviewer', task: 'Check the diff', doing: 'Read x' }], title: 'Build the mod', project: 'web-shop', state: 'working', doing: 'Run the tests', link: 'claude://a', step: { at: 3, of: 5, name: 'Build it', blocked: null } }
@@ -50,7 +50,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', hasKey: true, readBoard: null as null | (() => unknown) }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown) }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -67,13 +67,14 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
       if (!sent.readBoard || e.path.endsWith('settings.json')) throw new Error('ENOENT')
       return sent.readBoard()
     }
-    if (!sent.hasKey) throw new Error('ENOENT')
-    return { value: KEY + '\n' }
+    if (sent.key === null) throw new Error('ENOENT')
+    return { value: sent.key + '\n' }
   })
   let first = '' // an answer from before, for a server that repeats it
   on('http.fetch', async (_: any, e: any) => {
     if (!isUp()) throw new Error('refused')
     const h = e.init.headers
+    sent.asked.push(e.url.slice('http://127.0.0.1:4600'.length))
     expect(h['x-robots-proof']).toBe(await proof(KEY, 'ask', e.init.method, e.url.slice('http://127.0.0.1:4600'.length), h['x-robots-at'], h['x-robots-nonce'], e.init.body ?? ''))
     expect(JSON.stringify(e)).not.toContain(KEY)
     const reply = async (text: string, status = 200) => {
@@ -81,6 +82,8 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
       if (sent.server === 'ours') first ||= right
       return { value: { status, ok: status < 300, headers: sent.server === 'older' ? {} : { 'x-robots-proof': sent.server === 'repeats' ? first : right }, text } }
     }
+    if (e.url.endsWith('/api/hello')) return reply('')
+    if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
     if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
@@ -556,8 +559,13 @@ test('only its own server is believed: no prompt, no robots from another one', a
     expect(await ui.find({ type: 'Text', text: /^Something else answers on port 4600/ })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeUndefined()
-  expect([sent.prompts, sent.runs]).toEqual([[], []])
   expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__queue_task', outcome: 'finished' } as any))).toContain('does not answer')
+  expect([sent.prompts, sent.runs, sent.reports, [...new Set(sent.asked)]]).toEqual([[], [], [], ['/api/hello']]) // it is told nothing
+  sent.key = '' // which anybody can know
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /holds no key/ })).toBeDefined()
+  expect(sent.reports).toEqual([])
+  sent.key = KEY
   sent.server = 'ours'
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
@@ -565,21 +573,26 @@ test('only its own server is believed: no prompt, no robots from another one', a
   const heard = sent.prompts.length
   expect(heard).toBeGreaterThan(0)
   await ui.press({ key: 'page' })
-  expect(sent.runs.at(-1)).toEqual(['explorer.exe', `http://localhost:4600/#${await pageKey(KEY)}`])
+  expect(sent.runs.at(-1)).toEqual(['explorer.exe', `http://127.0.0.1:4600/#${'cd'.repeat(32)}`])
+  const told = sent.reports.length
   sent.server = 'repeats' // an answer it saw earlier
   await clock.advance(9000)
-  expect(sent.prompts).toHaveLength(heard)
+  expect([sent.prompts.length, sent.reports.length]).toEqual([heard, told])
+  const ran = sent.runs.length
+  await ui.press({ key: 'page' })
+  expect(sent.toasts.pop()).toMatch(/^Something else answers on port 4600/)
+  expect(sent.runs).toHaveLength(ran) // no browser, so nobody gets the page's key
   await ui.unmount()
 })
 
 test('without a key yet the server is started, which makes one', async ($, on) => {
   const { clock, sent } = world(on)
-  sent.hasKey = false
+  sent.key = null
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(9000)
   expect([sent.runs.length, sent.reports.length]).toEqual([1, 0])
-  sent.hasKey = true
+  sent.key = KEY
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
   await ui.unmount()

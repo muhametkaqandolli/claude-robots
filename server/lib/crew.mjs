@@ -37,9 +37,9 @@ export class Crew {
   name(key) { return this.#robots.get(key)?.name ?? null; }
 
   /** Names the robot of a running session, which keeps it here when the session isn't running. An empty name lets it go. */
-  async rename({ key, id, title, project, link }, name) {
+  async rename({ key, id, title, project, home, link }, name) {
     const clean = name.replace(/\s+/g, ' ').trim().slice(0, 30);
-    if (clean) this.#robots.set(key, { name: clean, id, title, project, link }); else this.#robots.delete(key);
+    if (clean) this.#robots.set(key, { name: clean, id, title, project, home, link }); else this.#robots.delete(key);
     await this.#save();
   }
 
@@ -48,10 +48,10 @@ export class Crew {
     let changed = false;
     for (const s of running) {
       const r = this.#robots.get(s.key);
-      if (r && ['id', 'title', 'project', 'link'].some((k) => r[k] !== s[k])) { Object.assign(r, { id: s.id, title: s.title, project: s.project, link: s.link }); changed = true; }
+      if (r && ['id', 'title', 'project', 'home', 'link'].some((k) => r[k] !== s[k])) { Object.assign(r, { id: s.id, title: s.title, project: s.project, home: s.home, link: s.link }); changed = true; }
     }
     if (changed) await this.#save();
-    return [...this.#robots].filter(([key, r]) => r.link && !running.some((s) => s.key === key)).map(([key, r]) => ({ key, ...r }));
+    return [...this.#robots].filter(([key, r]) => r.link && !running.some((s) => s.key === key)).map(([key, r]) => ({ key, home: r.project, ...r })); // one kept by an older version has no home yet
   }
 
   /** The open tasks of the board, each with the robot it was given to. Only ever reads the board. */
@@ -122,8 +122,8 @@ export class Crew {
   }
 }
 
-/** A task belongs to the sessions that run in its project's folder: that folder decides the CLAUDE.md and the code. */
-export const fits = (task, session) => task.project.toLowerCase() === session.project.toLowerCase();
+/** A task belongs to the sessions that run in its project's own folder: that folder decides the CLAUDE.md and the code. */
+export const fits = (task, session) => task.project.toLowerCase() === session.home?.toLowerCase();
 
 const FETCH_MS = 30_000; // a prompt nobody fetched by then is lost (collect), and Start comes back
 const BEGIN_MS = 10_000; // from the prompt to the first sign of work

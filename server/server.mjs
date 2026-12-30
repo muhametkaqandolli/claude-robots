@@ -139,7 +139,8 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
         if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
         if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
         if (robot.state === 'working' || robot.state === 'needs' || crew.queues.has(key)) return send(409, 'text/plain', 'It is busy. Try again when it is done.');
-        crew.send(robot.id, reviewPrompt(angle, robot.project, SKILL));
+        if (!robot.home) return send(409, 'text/plain', 'It runs in no project folder, so its finds would have no board.');
+        crew.send(robot.id, reviewPrompt(angle, robot.home, SKILL));
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/queue') {

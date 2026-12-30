@@ -26,6 +26,13 @@ export function projectOf(cwd, projectsDir) {
   return c.split('/').pop() || 'unknown';
 }
 
+/** The project whose own folder a session works in, a worktree inside it included, or `mods`; null anywhere else, also where the folder has a project's name. */
+export function homeOf(cwd, projectsDir, modsDir) {
+  const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, ''), at = clean(cwd || ''), within = (dir) => `${at}/`.toLowerCase().startsWith(`${clean(dir)}/`.toLowerCase());
+  if (within(modsDir)) return 'mods';
+  return (within(projectsDir) && at.slice(clean(projectsDir).length + 1).split('/')[0]) || null;
+}
+
 /** What a tool call is doing, in a few safe words: never the command itself, which could hold a secret. */
 export function describeTool(name, input = {}) {
   const file = String(input.file_path || input.path || '').split(/[\\/]/).pop();

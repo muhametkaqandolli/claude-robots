@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Logs, describeTool, hookLabel, projectOf, toolLabel } from '../lib/logs.mjs';
+import { Logs, describeTool, homeOf, hookLabel, projectOf, toolLabel } from '../lib/logs.mjs';
 import { dayStart, stats } from '../lib/stats.mjs';
 import { appLink, liveSessions, liveStatus } from '../lib/live.mjs';
 import { Alerts } from '../lib/alerts.mjs';
@@ -470,7 +470,7 @@ test('a session shows the PR its log names last', async (t) => {
 test('names keep a robot while it sleeps, and tasks follow the board', async (t) => {
   const task = (num, status, rank, more) => ({ id: `t${num}`, num, project: 'web-shop', title: `Task ${num}`, status, rank, ...more });
   const { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [task(1, 'todo', 2), task(2, 'done', 1), task(3, 'doing', 9), task(4, 'todo', 1), { num: 'x' }] }) }, t);
-  const files = { file: path.join(dir, 'crew.json'), board: path.join(dir, 'board.json') }, robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', link: 'claude://1' };
+  const files = { file: path.join(dir, 'crew.json'), board: path.join(dir, 'board.json') }, robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', home: null, link: 'claude://1' };
   const again = async () => { const c = new Crew(files); await c.load(); return c; };
   let c = await again();
   await c.rename(robot, '  mod \n developer  ' + 'x'.repeat(40));
@@ -488,6 +488,8 @@ test('names keep a robot while it sleeps, and tasks follow the board', async (t)
   assert.deepEqual(await c.tasks(), []);
   assert.doesNotMatch(await fs.readFile(files.file, 'utf8'), /"1"/, 'a done task leaves its robot');
   await c.rename(robot, ' '); assert.deepEqual(await (await again()).asleep([]), []);
+  await c.rename({ ...robot, project: 'web-shop', home: undefined }, 'old'); // as an older version kept it
+  assert.equal((await (await again()).asleep([]))[0].home, 'web-shop');
   c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW), c.collect('s', NOW)], ['hi', null]);
   c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
 });
@@ -714,14 +716,20 @@ test('a task that a session starts itself goes to its robot', async (t) => {
 test('a task goes only to a session in its own project folder', async (t) => {
   const task = (num, project) => ({ num, project, title: `T${num}`, status: 'todo', rank: num });
   const session = (id, cwd) => ({ [`sessions/${id}.json`]: JSON.stringify({ pid: process.pid, sessionId: `s${id}`, cwd, startedAt: 1, statusUpdatedAt: 1, status: 'idle', hostSessionId: `local_${id}` }) });
-  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'web-shop'), task(2, 'web-shop'), task(3, 'bakery')] }),
-    'crew.json': JSON.stringify({ robots: {}, tasks: { 1: 'local_1' } }), // given before the rule
-    ...session(1, 'C:\\projects'), ...session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1'), ...session(3, 'C:\\projects\\bakery') }, t);
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'web-shop'), task(2, 'web-shop'), task(3, 'bakery'), task(4, 'general'), task(5, 'web-shop')] }),
+    'crew.json': JSON.stringify({ robots: {}, tasks: { 1: 'local_1', 5: 'local_4' } }), // given before the rule
+    ...session(1, 'C:\\projects'), ...session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1'), ...session(3, 'C:\\projects\\bakery'), ...session(4, 'D:\\old\\web-shop'), ...session(5, 'D:\\old\\general') }, t);
   const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
   const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
   const r = await (await post('report', { session: 's1', waiting: [], limits: null })).json();
-  assert.equal(r.tasks.find((x) => x.num === 1).robot, null);
+  assert.deepEqual([1, 5].map((n) => r.tasks.find((x) => x.num === n).robot), [null, null]);
+  assert.deepEqual(r.sessions.map((s) => [s.id, s.project, s.home]).sort(), [['s1', 'general', null], ['s2', 'Web-Shop', 'Web-Shop'], ['s3', 'bakery', 'bakery'], ['s4', 'web-shop', null], ['s5', 'general', null]]);
+  for (const id of ['s4', 's5']) await post('report', { session: id, waiting: [], limits: null });
+  for (const [task, robot] of [[1, 'local_4'], [4, 'local_1'], [4, 'local_5']]) assert.equal((await post('assign', { task, robot })).status, 409, `${task} to ${robot}`); // a copy elsewhere; general has no folder
+  assert.deepEqual([(await post('start', { task: 5 })).status, (await post('queue', { robot: 'local_4', action: 'run' })).status], [409, 409]);
+  const review = await post('review', { robot: 'local_4', angle: 'bugs security tests' });
+  assert.deepEqual([review.status, /runs in no project folder/.test(await review.text())], [409, true]);
   assert.deepEqual([(await post('start', { task: 1 })).status, (await post('queue', { robot: 'local_1', action: 'run' })).status], [409, 409]);
   const refused = await post('assign', { task: 1, robot: 'local_1' });
   assert.deepEqual([refused.status, await refused.text()], [409, '#1 belongs to web-shop. Give it to a session that runs in that folder.']);
@@ -790,6 +798,12 @@ test('labels are short and never show a command', () => {
   assert.equal(projectOf('C:\\projects', 'C:/projects'), 'general');
   assert.equal(projectOf('C:\\projects-old\\x', 'C:/projects'), 'x');
   assert.equal(projectOf(undefined, 'C:/projects'), 'unknown');
+});
+
+test('a session is at home only in a project folder itself, not in one of the same name', () => {
+  const home = (cwd) => homeOf(cwd, 'C:/projects', 'C:/Users/me/.claude/mods');
+  assert.deepEqual(['C:\\projects\\web-shop', 'c:/Projects/web-shop/', 'C:\\projects\\web-shop\\.claude\\worktrees\\fix-1', 'C:\\Users\\me\\.claude\\mods', 'C:\\Users\\me\\.claude\\mods\\robots'].map(home), ['web-shop', 'web-shop', 'web-shop', 'mods', 'mods']);
+  assert.deepEqual(['D:\\old\\web-shop', 'C:\\projects-old\\web-shop', 'C:\\projects', 'C:\\projects\\', 'D:\\x\\.claude\\mods', 'D:\\old\\general', 'C:\\Temp\\web-shop', '', undefined].map(home), Array(9).fill(null));
 });
 
 test('no POST route answers without the mod\'s header, a new one included', async (t) => {

@@ -175,7 +175,7 @@ async function report($: EngineInterface) {
     }
     const got = JSON.parse(text) as RobotView & { alerts?: RobotAlert[]; prompt?: string | null }
     const view: RobotView = {
-      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, state, waits: waits ?? false, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })),
+      sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home = project, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload: reload ?? [], context: context ?? null, queue: queue ?? null, title, project, home, state, waits: waits ?? false, doing, link, step: step ?? null, pr: pr ?? null, branch: branch ?? null })), // an older server knows no home
       tasks: got.tasks.map(t => ({ ...t, now: t.now ?? t.status, why: t.why ?? null, priority: t.priority ?? null, impact: t.impact ?? null })), // an older server knows only the status
       folders: got.folders ?? [],
       today: got.today,
@@ -614,18 +614,18 @@ export const register: Register = on => {
                     </Box>
                   : reviewing === s.key
                   ? <Box flexDirection="column" gap={0.4}>
-                      <Text wrap="wrap">What should it look for in {s.project}? It adds up to 10 to-dos and changes no code.</Text>
+                      <Text wrap="wrap">What should it look for in {s.home}? It adds up to 10 to-dos and changes no code.</Text>
                       <Box gap={1} flexWrap="wrap">
                         {REVIEWS.map(([angle, name]) => <Button key={`look:${angle.split(' ')[0]}`} onPress={() => void (async () => {
                           await update($, reviewingAtom, () => null)
-                          await update($, projectAtom, () => s.project) // where they will show
+                          await update($, projectAtom, () => s.home) // where they will show
                           await decide($, 'review', { robot: s.key, angle })
                         })()}>{name}</Button>)}
                         <Button key="look:not" plain dimColor onPress={() => void update($, reviewingAtom, () => null)}>Not now</Button>
                       </Box>
                     </Box>
                   : <Box gap={1} alignItems="center">
-                      {!s.asleep && !s.queue && s.state !== 'working' && s.state !== 'needs' && !['general', 'scratch', 'unknown'].includes(s.project) && <Button key={`review:${s.key}`} label={`Review ${s.project}`} onPress={() => void update($, reviewingAtom, () => s.key)}>Review</Button>}
+                      {!s.asleep && !s.queue && s.state !== 'working' && s.state !== 'needs' && s.home && <Button key={`review:${s.key}`} label={`Review ${s.home}`} onPress={() => void update($, reviewingAtom, () => s.key)}>Review</Button>}
                       {Input && <Button key={`rename:${s.key}`} plain dimColor onPress={() => void update($, namingAtom, () => s.key)}>{s.name ? 'Rename' : 'Give it a name'}</Button>}
                       {s.link && s.id !== me && s.state !== 'working' && s.state !== 'needs' && <Button key={`ask:${s.key}`} plain dimColor onPress={() => void update($, closingAtom, () => s.key)}>Close</Button>}
                       {rests && <Button key={`less:${s.key}`} plain dimColor onPress={() => void update($, openAtom, keys => keys.filter(k => k !== s.key))}>Less</Button>}
@@ -653,8 +653,8 @@ export const register: Register = on => {
               ))}
             </Box>
             {(showAll ? list : list.slice(0, FEW)).map(t => {
-              const team = view.sessions.filter(s => s.project.toLowerCase() === t.project.toLowerCase()) // the server refuses the others
-              const folder = view.folders.find(f => f.split('/').pop()?.toLowerCase() === t.project.toLowerCase())
+              const team = view.sessions.filter(s => s.home?.toLowerCase() === t.project.toLowerCase()) // the server refuses the others
+              const folder = view.folders.slice(1).find(f => /* the first is the projects folder itself */ f.split('/').pop()?.toLowerCase() === t.project.toLowerCase())
               return (
                 <Box key={`t:${t.num}`} flexDirection="column">
                   <Button key={`give:${t.num}`} plain label={`#${t.num} ${t.title}`} onPress={() => void update($, givingAtom, n => (n === t.num ? null : t.num))}>

@@ -23,6 +23,8 @@ const VIEW = {
   sound: false,
   limits: { five: { pct: 62.4, resetsAt: '2026-12-29T00:30:00Z', runsOutAt: Date.parse('2026-12-28T23:00:00Z') }, week: { pct: 49, resetsAt: '2027-01-01T20:00:00Z' } },
 }
+/** Every session runs in its project's own folder, unless a test says otherwise. */
+const withHomes = (v: any) => ({ ...v, sessions: v.sessions.map((s: any) => ({ home: s.project, ...s })) })
 const LIMITS = [{ kind: 'five_hour', percentUsed: 12.4, resetsAt: '2026-12-29T00:30:00Z' }]
 let platform = 'windows'
 
@@ -100,7 +102,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     }
     if (e.url.endsWith('/api/hello')) return reply('')
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
-    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
+    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...withHomes(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)
@@ -310,8 +312,8 @@ test('a robot that waits for something else does not say it is your turn', async
 })
 
 test('Review asks what to look for, and only a free robot of a project has it', async ($, on) => {
-  let state = 'resting', project = 'web-shop'
-  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, state, project } : s)) }))
+  let state = 'resting', home: string | null = 'web-shop'
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, state, home } : s)) }))
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
@@ -320,11 +322,24 @@ test('Review asks what to look for, and only a free robot of a project has it', 
   await ui.press({ key: 'look:bugs' })
   expect(sent.decided).toEqual([['review', { robot: 'local_me', angle: 'bugs security tests' }]])
   expect(await ui.find({ key: 'give:2' })).toBeDefined() // the project's to-dos are open for the finds
-  for (const [s, p] of [['working', 'web-shop'], ['needs', 'web-shop'], ['resting', 'general']]) {
-    state = s!; project = p!
+  for (const [s, h] of [['working', 'web-shop'], ['needs', 'web-shop'], ['resting', null]] as const) { // null: a folder elsewhere
+    state = s; home = h
     await clock.advance(6000)
     expect(await ui.find({ key: 'review:local_me' })).toBeUndefined()
   }
+  await ui.unmount()
+})
+
+test('a to-do is not offered to a session in a folder that only has the same name', async ($, on) => {
+  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, home: null } : s)), folders: ['C:/web-shop', 'C:/web-shop/blog'] }))
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'p:web-shop' })
+  await ui.press({ key: 'give:2' })
+  expect(await ui.find({ key: 'to:local_me' })).toBeUndefined()
+  expect(await ui.find({ key: 'in:2' })).toBeUndefined() // the projects folder itself is no project either
+  expect(await ui.find({ type: 'Text', text: /no robot can take it/ })).toBeDefined()
   await ui.unmount()
 })
 

@@ -172,10 +172,15 @@ test('a to-do says why its robot stopped, and points to the session instead of C
 })
 
 test('a to-do shows its labels and goes off the board only after a second press', async ($, on) => {
-  const board = { version: 1, tasks: [{ id: 'a', num: 1, title: 'Task 1', extra: 'kept' }, { id: 'b', num: 2, title: 'Task 2' }] }
+  const board = { version: 1, tasks: [{ id: 'a', num: 1, title: 'Task 1' }, { id: 'b', num: 2, title: 'Task 2' }] }
   const written: string[] = []
-  on('fs.read', () => ({ value: written.at(-1) ?? JSON.stringify(board) }))
+  on('fs.read', async () => {
+    const value = written.at(-1) ?? JSON.stringify(board)
+    for (let i = 0; i < 200; i++) await null // slow enough that two changes at once would both read the old board
+    return { value }
+  })
   on('fs.write', (_: any, e: any) => { written.push(e.text ?? e.content ?? e.data); return { value: undefined } })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: written.length, isLink: false } }))
   let now = 'todo'
   const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, now: t.num === 1 ? now : t.status, priority: t.num === 1 ? 'high' : null, impact: t.num === 1 ? 'low' : null })) }))
   await start($)
@@ -189,13 +194,14 @@ test('a to-do shows its labels and goes off the board only after a second press'
   expect(await ui.find({ key: 'gone:1' })).toBeUndefined()
   await ui.press({ key: 'del:1' })
   expect(written).toEqual([])
-  await ui.press({ key: 'gone:1' })
-  expect(JSON.parse(written[0]!)).toEqual({ version: 1, tasks: [{ id: 'b', num: 2, title: 'Task 2' }] })
+  await Promise.all([ui.press({ key: 'gone:1' }), $.tool.call({ tool: 'mcp__robots__task_update', id: '2', note: 'Meanwhile' } as any)])
+  expect(written).toHaveLength(2) // one after the other, so neither is lost
+  expect(JSON.parse(written[1]!).tasks).toMatchObject([{ id: 'b', num: 2, title: 'Task 2', note: 'Meanwhile' }])
   await ui.press({ key: 'p:web-shop' }) // one nobody has: from the list
   await ui.press({ key: 'give:2' })
   await ui.press({ key: 'del:2' })
   await ui.press({ key: 'gone:2' })
-  expect(JSON.parse(written[1]!).tasks).toEqual([])
+  expect(JSON.parse(written[2]!).tasks).toEqual([])
   now = 'working'
   await clock.advance(6000)
   expect(await ui.find({ key: 'del:1' })).toBeUndefined() // not while its robot is on it

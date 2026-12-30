@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
 
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
-import { readPlace } from './place'
+import { removeTask } from './tasks'
 import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
 
 const URL_ = 'http://127.0.0.1:4600'
@@ -239,13 +239,10 @@ async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'n
   }
 }
 
-/** Takes a to-do off the board for good. The file is read again right before, as other sessions write it too. */
-async function removeTask($: EngineInterface, num: number) {
+/** Takes a to-do off the board for good. */
+async function takeOff($: EngineInterface, num: number) {
   try {
-    const file = (await readPlace($)).board
-    const board = JSON.parse(String(await $.fs.read(file))) as { tasks: { num: number }[] }
-    const tasks = board.tasks.filter(t => t.num !== num)
-    if (tasks.length !== board.tasks.length) await $.fs.write(file, JSON.stringify({ ...board, tasks }, null, 2) + '\n')
+    await removeTask($, num)
     await report($)
   } catch {
     $.ui.toast(`Couldn't remove #${num}. Try again.`)
@@ -419,7 +416,7 @@ export const register: Register = on => {
         <Box gap={1}>
           <Button key={`gone:${t.num}`} label={`Remove #${t.num} for good`} onPress={() => void (async () => {
             await update($, removingAtom, () => null)
-            await removeTask($, t.num)
+            await takeOff($, t.num)
           })()}>Remove</Button>
           <Button key={`stay:${t.num}`} onPress={() => void update($, removingAtom, () => null)}>Keep</Button>
         </Box>

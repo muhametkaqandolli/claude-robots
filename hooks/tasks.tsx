@@ -197,6 +197,11 @@ function mutate($: EngineInterface, fn: (tasks: BoardTask[]) => BoardTask[]): Pr
   return run
 }
 
+/** Takes a task off the board for good; the Robots pane uses it too. */
+export async function removeTask($: EngineInterface, num: number) {
+  await mutate($, tasks => tasks.filter(t => t.num !== num))
+}
+
 async function poll($: EngineInterface) {
   try {
     const FILE = await boardFile($)
@@ -360,7 +365,7 @@ export const register: Register = on => {
   on('tool.call', { tool: 'mcp__robots__task_delete' }, async ($, e) => {
     const task = findTask(await readFile($), str(e.id) ?? '')
     if (!task) return { deny: `No task ${str(e.id) ?? ''} on the board.` }
-    await mutate($, tasks => tasks.filter(t => t.id !== task.id))
+    await removeTask($, task.num)
     return { result: `Removed #${task.num}.` }
   }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
 

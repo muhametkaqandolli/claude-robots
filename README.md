@@ -56,9 +56,10 @@ After a change to `projects` or `board`: `/reload-plugins`, and stop the server 
 Names and to-dos are edited in the Robots pane; the website only shows them. Both are kept in `~/.claude/robots/crew.json`.
 
 - **Names:** a named robot stays when its session isn't running, asleep; a click opens that session again. An empty name lets it go.
-- **To-dos:** the open tasks of the board. Give one to a robot and press Start: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
+- **To-dos:** the open tasks of the board. Give one to a robot: it leaves the list and shows on that robot's card. Press Start there: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
 - **Review:** a free robot of a project has a Review button: pick Bugs & security (missing tests too), Speed & simpler code, Design & features, or Everything. For a single topic, type `/robots:review-project security` in the session. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in the queue too; one without labels counts as medium.
+- **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone.
 - **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.
 - **You are here:** the robot of the session you have open comes first, with a white frame.
 - **Started in the session itself:** type "Start #206" in a session and the task goes to its robot as soon as the session moves it to doing on the board. The server sees that in the session's log. Only for a task of that session's project, and a task you take back by hand stays taken back. (`pick` in `server/lib/crew.mjs`.)

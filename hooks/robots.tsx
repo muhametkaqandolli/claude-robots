@@ -398,7 +398,7 @@ export const register: Register = on => {
     const Input = 'Input' in table ? table.Input : undefined
     if (!view) return <Box><Text dimColor>{problem ?? 'Looking for your sessions…'}</Text></Box>
 
-    const ready: RobotTask[] = view.tasks.filter(t => t.status !== 'waiting') // the rest waits for someone else
+    const ready: RobotTask[] = view.tasks.filter(t => t.status !== 'waiting' && !view.sessions.some(s => s.key === t.robot)) // the rest waits for someone else or is on its robot's card
     const projects = [...new Set(ready.map(t => t.project))]
     const list = ready.filter(t => t.project === project)
     const old = view.sessions.filter(s => s.reload.length)
@@ -424,7 +424,7 @@ export const register: Register = on => {
     )
     const remove = (t: RobotTask, word = '✕') => !LIVE.includes(t.now) && <Button key={`del:${t.num}`} plain dimColor label={`Remove #${t.num}`} onPress={() => void update($, removingAtom, n => (n === t.num ? null : t.num))}>{word}</Button>
     /** A to-do as a card: what it is up to in a drawing, a colour and words. */
-    const todo = (t: RobotTask, owner: string | null, action: RenderChildren) => {
+    const todo = (t: RobotTask, action: RenderChildren) => {
       const { name, color, ink, glyph } = TASK[t.now]
       return (
         <Box gap={1} alignItems="center" justifyContent="space-between" borderStyle="round" borderColor={t.now === 'todo' || t.now === 'waiting' ? 'promptBorder' : ink} backgroundColor={`${ink}1f`} paddingX={1} paddingY={0.3}>
@@ -433,7 +433,7 @@ export const register: Register = on => {
             <Box flexDirection="column" flexShrink={1}>
               <Text weight="medium" maxLines={2}>{t.title}</Text>
               {t.why && <Text size="footnote" dimColor maxLines={3}>{t.why}</Text>}
-              <Text size="caption" wrap="truncate-end"><Text color={color}>{name}</Text><Text dimColor> · #{t.num}{owner ? ` · ${owner}` : ''}</Text></Text>
+              <Text size="caption" wrap="truncate-end"><Text color={color}>{name}</Text><Text dimColor> · #{t.num}</Text></Text>
               {(t.priority || t.impact) && <Box gap={0.6} flexWrap="wrap">{chip(t.priority, 'priority', PRIORITY)}{chip(t.impact, 'impact', IMPACT)}</Box>}
             </Box>
           </Box>
@@ -546,11 +546,11 @@ export const register: Register = on => {
                 const busy = mine.some(x => LIVE.includes(x.now)) // one at a time
                 return (
                   <Box key={`m:${t.num}`} flexDirection="column">
-                    {todo(t, null, <Box gap={1} alignItems="center">{t.now === 'asks' || t.now === 'finished' || (t.now === 'waiting' && t.why) // the answer is in its session
+                    {todo(t, <Box flexDirection="column" alignItems="flex-end" gap={0.3}><Box gap={1} alignItems="center">{t.now === 'asks' || t.now === 'finished' || (t.now === 'waiting' && t.why) // the answer is in its session
                       ? s.link && s.id !== me && <Button key={`see:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`Open the session of #${t.num}`} onPress={() => void openSession($, s)}>Open</Button>
                       : !s.asleep && !s.queue && !busy
                       ? <Button key={`go:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`${go} #${t.num}`} onPress={() => void (tight ? update($, startingAtom, () => t.num) : decide($, 'start', { task: t.num }))}>{go}</Button>
-                      : null}{remove(t)}</Box>)}
+                      : null}{remove(t)}</Box>{t.status !== 'waiting' && !LIVE.includes(t.now) && <Button key={`back:${t.num}`} plain dimColor label={`Take back #${t.num}`} onPress={() => void decide($, 'assign', { task: t.num, robot: null })}>Take back</Button>}</Box>)}
                     {sure(t)}
                     {tight && starting === t.num && !s.asleep && !busy && (
                       <Box flexDirection="column" paddingLeft={2}>
@@ -626,13 +626,12 @@ export const register: Register = on => {
               ))}
             </Box>
             {(showAll ? list : list.slice(0, FEW)).map(t => {
-              const owner = view.sessions.find(s => s.key === t.robot)
               const team = view.sessions.filter(s => s.project.toLowerCase() === t.project.toLowerCase()) // the server refuses the others
               const folder = view.folders.find(f => f.split('/').pop()?.toLowerCase() === t.project.toLowerCase())
               return (
                 <Box key={`t:${t.num}`} flexDirection="column">
                   <Button key={`give:${t.num}`} plain label={`#${t.num} ${t.title}`} onPress={() => void update($, givingAtom, n => (n === t.num ? null : t.num))}>
-                    {todo(t, owner ? called(owner) : null, null)}
+                    {todo(t, null)}
                   </Button>
                   {giving === t.num && (
                     <Box gap={1} flexWrap="wrap" paddingLeft={2}>
@@ -641,16 +640,12 @@ export const register: Register = on => {
                         : folder
                           ? <Button key={`in:${t.num}`} onPress={() => startIn(folder)}>New session in {t.project}</Button>
                           : <Text color="warning" wrap="wrap">The projects folder has no {t.project}, so no robot can take it.</Text>}
-                      {team.filter(s => s.key !== t.robot).map(s => (
+                      {team.map(s => (
                         <Button key={`to:${s.key}`} onPress={() => void (async () => {
                           await update($, givingAtom, () => null)
                           await decide($, 'assign', { task: t.num, robot: s.key })
                         })()}>{called(s)}</Button>
                       ))}
-                      {t.robot && <Button key="to:nobody" onPress={() => void (async () => {
-                        await update($, givingAtom, () => null)
-                        await decide($, 'assign', { task: t.num, robot: null })
-                      })()}>Take back</Button>}
                       {remove(t, 'Remove')}
                     </Box>
                   )}

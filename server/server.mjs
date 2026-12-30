@@ -43,7 +43,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
   const crew = new Crew({ file: crewFile, board });
   const plugins = new Plugins(claudeDir);
   const settings = { sound: false };
-  const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { Object.assign(settings, JSON.parse(t)); settings.sound = settings.sound === true; }).catch(() => {}) // none yet: quiet
+  const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { settings.sound = JSON.parse(t).sound === true; }).catch(() => {}) // none yet: quiet
     .then(() => crew.load());
   const sessionsDir = path.join(claudeDir, 'sessions');
   const running = () => liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins });
@@ -182,9 +182,12 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
       if (req.method === 'POST' && url.pathname === '/api/sound') {
         const on = (await json(req))?.on;
         if (typeof on !== 'boolean') return send(400, 'text/plain', 'on must be true or false');
-        settings.sound = on;
+        // read again: the file is yours to edit, and what it says now stays, but for the sound
+        const now = await fs.readFile(settingsFile, 'utf8').then(JSON.parse).catch((e) => (e.code === 'ENOENT' ? {} : null));
+        if (!now || typeof now !== 'object' || Array.isArray(now)) return send(409, 'text/plain', `Can't read ${settingsFile.replaceAll('\\', '/')}, so the sound stays as it is. Look for a typo there, such as a comma too many.`);
         await fs.mkdir(path.dirname(settingsFile), { recursive: true });
-        await fs.writeFile(settingsFile, JSON.stringify(settings, null, 2) + '\n');
+        await fs.writeFile(settingsFile, JSON.stringify({ ...now, sound: on }, null, 2) + '\n');
+        settings.sound = on;
         if (on) play('done'); // so you hear what you chose
         return send(204, 'text/plain');
       }

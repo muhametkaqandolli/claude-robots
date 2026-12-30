@@ -260,6 +260,28 @@ test('the mod can report and open, a website cannot, and robots come as pictures
   assert.equal((await fetch(`${base}/robot.svg?state=${encodeURIComponent('"><script>')}`)).status, 400);
 });
 
+test('the sound switch changes the sound and no other setting', async (t) => {
+  const { dir } = await setup({ 'settings.json': '{"projects":"D:/work","sound":false}' }, t), file = path.join(dir, 'settings.json'), played = [];
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: (k) => played.push(k), settingsFile: file, crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const isOn = async () => (await (await post('report', { session: 'app', waiting: [] })).json()).sound;
+  assert.equal(await isOn(), false);
+  await fs.writeFile(file, '{"projects":"D:/new","board":"D:/board.json"}'); // edited while the server runs
+  assert.equal((await post('sound', { on: true })).status, 204);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { projects: 'D:/new', board: 'D:/board.json', sound: true });
+  for (const broken of ['{"projects":"D:/new",}', '', '[]', 'null']) {
+    await fs.writeFile(file, broken);
+    const r = await post('sound', { on: false });
+    assert.deepEqual([r.status, await fs.readFile(file, 'utf8'), await isOn()], [409, broken, true], broken);
+    assert.match(await r.text(), /settings\.json/);
+  }
+  assert.deepEqual(played, ['done']);
+  await fs.rm(file);
+  assert.equal((await post('sound', { on: false })).status, 204, 'none yet: it is made');
+  assert.deepEqual([JSON.parse(await fs.readFile(file, 'utf8')), await isOn()], [{ sound: false }, false]);
+});
+
 test('steps follow both plan tools, and the newest unfinished plan shows', () => {
   const s = new Steps(); let n = 0;
   const plan = (input) => s.take(`i${n++}`, 'mcp__ccd_turn__update_plan', input), band = (input) => s.take(`i${n++}`, 'mcp__usage-band__progress', input);

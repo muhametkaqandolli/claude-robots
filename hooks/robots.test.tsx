@@ -49,6 +49,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)
+    if (sent.refuse && e.url.endsWith('/api/sound')) return reply("Can't read settings.json", 409)
     return reply('', 204)
   })
   return { clock, sent }
@@ -88,6 +89,10 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
     expect(await ui.find({ type: 'Link' })).toBeDefined()
     await ui.press({ key: 'sound' })
     expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/sound')
+    sent.refuse = true
+    await ui.press({ key: 'sound' })
+    expect([sent.toasts.pop(), sent.opened.pop()]).toEqual(["Can't read settings.json", 'http://127.0.0.1:4600/api/sound'])
+    sent.refuse = false
     if (surface === 'desktop') expect(await ui.find({ type: 'Svg' })).toBeDefined()
     expect(await ui.find({ key: 's:term', type: 'Button' })).toBeUndefined() // a terminal session has no link
     expect(await ui.find({ key: 's:me', type: 'Button' })).toBeUndefined()

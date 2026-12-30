@@ -51,6 +51,12 @@ test('the board draws on desktop and terminal, and Done moves a task with a burs
   const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
   await ui.press({ key: 't:a7' })
   expect(await ui.find({ type: 'Text', text: 'With a header row.' })).toBeDefined()
+  await ui.press({ key: 'mv:a7:doing' })
+  await clock.advance(5000)
+  for (let i = 0; i < 12; i++) { // a task in progress keeps no clock running
+    await clock.advance(120)
+    expect(await ui.find({ type: 'Text', text: /^◐ $/ })).toBeDefined()
+  }
   await ui.press({ key: 'mv:a7:done' })
   expect(parseBoard(files.get(FILE) ?? '').find(t => t.id === 'a7')?.status).toBe('done')
   expect(toasts).toEqual(['✓ Done: #1 Export the orders as CSV'])

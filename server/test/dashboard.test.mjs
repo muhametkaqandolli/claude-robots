@@ -342,6 +342,8 @@ test('a new server knows no call and no page from before it had the port', async
 
 test('the key is made once, only this account may read it, and a broken one is not replaced', async (t) => {
   const { dir } = await setup({}, t), file = path.join(dir, 'robots', 'key');
+  await fs.mkdir(path.dirname(file));
+  if (process.platform === 'win32') execFileSync('icacls.exe', [path.dirname(file), '/grant', '*S-1-1-0:(OI)(CI)R']); // everyone may read what comes into this folder
   const keys = await Promise.all([readKey(file), readKey(file), readKey(file)]);
   assert.match(keys[0], /^[0-9a-f]{64}$/);
   assert.deepEqual([new Set(keys).size, await readKey(file), await fs.readdir(path.dirname(file))], [1, keys[0], ['key']]);

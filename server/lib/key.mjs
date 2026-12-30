@@ -3,7 +3,6 @@
 import { execFile } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
 const KEY = /^[0-9a-f]{64}$/;
@@ -14,12 +13,16 @@ export const proof = (key, ...parts) => createHmac('sha256', key).update(JSON.st
 
 const same = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** Takes the rights a folder hands down off a file, and leaves them to this account alone. */
-const onlyMine = (file) => new Promise((resolve, reject) => {
-  if (process.platform !== 'win32') { resolve(); return; } // there the file's mode says it
-  const me = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${os.userInfo().username}` : os.userInfo().username;
-  execFile('icacls.exe', [file, '/inheritance:r', '/grant:r', `${me}:F`], { windowsHide: true }, (e) => (e ? reject(e) : resolve()));
-});
+// The file has these rights from its first moment: who opened it before they were tight could read the key later. No cmdlets, which need modules.
+const ONLY_ME = `$ErrorActionPreference = 'Stop'
+$a = [Security.AccessControl.FileSecurity]::new()
+$a.SetAccessRuleProtection($true, $false)
+$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'FullControl', 'Allow'))
+[IO.FileStream]::new($env:ROBOTS_KEY_FILE, 'CreateNew', 'FullControl', 'None', 4096, 'None', $a).Dispose()`;
+/** Makes an empty file that this account alone can open, whatever its folder allows. */
+const makeMine = (file) => (process.platform !== 'win32' ? fs.writeFile(file, '', { mode: 0o600, flag: 'wx' }) : new Promise((resolve, reject) => {
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ONLY_ME], { windowsHide: true, env: { ...process.env, ROBOTS_KEY_FILE: file } }, (e) => (e ? reject(e) : resolve()));
+}));
 
 /** Reads the key, and makes it the first time. Two servers that start at once end up with the same one. */
 export async function readKey(file) {
@@ -31,8 +34,7 @@ export async function readKey(file) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const own = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
   try {
-    await fs.writeFile(own, '', { mode: 0o600, flag: 'wx' });
-    await onlyMine(own); // before the key is in it
+    await makeMine(own);
     await fs.writeFile(own, `${randomBytes(32).toString('hex')}\n`);
     await fs.link(own, file).catch((e) => { if (e.code !== 'EEXIST') throw e; }); // whole or not at all, and the first one stays
   } finally { await fs.rm(own, { force: true }); }

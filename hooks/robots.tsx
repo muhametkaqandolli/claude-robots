@@ -15,6 +15,7 @@ const PANE = 'robots'
 const FEW = 5
 const EVERY_MS = 3000
 const START_AGAIN_MS = 60_000
+const LOOK_AGAIN_MS = 5 * 60_000
 const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another Windows account. Stop it, and yours starts by itself.'
 const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer.'
 
@@ -90,6 +91,7 @@ let lastAlert: number | null = null
 let asking = false
 let elsewhere = false // not on Windows, where the server can't be started
 let again = false
+const looked = new Map<string, number>() // when the app was last asked about a sleeping session
 const fetching = new Set<string>()
 
 /** Whether this call is the one that waited: the permission event has no call id, so its input decides. */
@@ -192,6 +194,7 @@ async function report($: EngineInterface) {
     if (JSON.stringify(before) !== JSON.stringify(view)) await update($, viewAtom, () => view) // else nothing is redrawn
     if ((await read($, problemAtom)) !== null) await update($, problemAtom, () => null)
     if ((await read($, meAtom)) !== session) await update($, meAtom, () => session)
+    if (seen) for (const s of view.sessions) if (s.asleep) void stillThere($, s.key)
     if (seen) for (const s of view.sessions) {
       await draw($, artOf(s))
       for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
@@ -213,6 +216,22 @@ async function report($: EngineInterface) {
   if (again) {
     again = false
     await report($)
+  }
+}
+
+/** The app ends quiet sessions to save memory, and their robots sleep. One that was archived or deleted meanwhile goes. */
+async function stillThere($: EngineInterface, key: string) {
+  const now = await $.clock.now()
+  if (now - (looked.get(key) ?? -Infinity) < LOOK_AGAIN_MS) return
+  looked.set(key, now)
+  try {
+    const { content, isError } = await $.mcp.call('ccd_session_mgmt', 'get_session', { session_id: key })
+    const said = content.map(c => ('text' in c ? c.text : '')).join('')
+    if (isError ? !/not found/i.test(said) : JSON.parse(said).isArchived !== true) return
+    await post($, 'gone', { robot: key })
+    await report($)
+  } catch {
+    // no app to ask, or no clear answer: it sleeps on
   }
 }
 
@@ -607,7 +626,9 @@ export const register: Register = on => {
                       <Box gap={1}>
                         <Button key={`close:${s.key}`} onPress={() => void (async () => {
                           await update($, closingAtom, () => null)
-                          if (await closeSession($, s) && s.name) await decide($, 'name', { robot: s.key, name: '' }) // else its robot would stay, asleep
+                          if (!await closeSession($, s)) return
+                          looked.delete(s.key) // its robot goes once the app says so
+                          await report($)
                         })()}>Close it</Button>
                         <Button key={`keep:${s.key}`} onPress={() => void update($, closingAtom, () => null)}>Keep</Button>
                       </Box>
@@ -662,17 +683,15 @@ export const register: Register = on => {
                   </Button>
                   {giving === t.num && (
                     <Box gap={1} flexWrap="wrap" paddingLeft={2}>
-                      {team.length > 0
-                        ? <Text dimColor>Give to</Text>
-                        : folder
-                          ? <Button key={`in:${t.num}`} onPress={() => startIn(folder)}>New session in {t.project}</Button>
-                          : <Text color="warning" wrap="wrap">The projects folder has no {t.project}, so no robot can take it.</Text>}
+                      {team.length > 0 && <Text dimColor>Give to</Text>}
+                      {!team.length && !folder && <Text color="warning" wrap="wrap">The projects folder has no {t.project}, so no robot can take it.</Text>}
                       {team.map(s => (
                         <Button key={`to:${s.key}`} onPress={() => void (async () => {
                           await update($, givingAtom, () => null)
                           await decide($, 'assign', { task: t.num, robot: s.key })
-                        })()}>{called(s)}</Button>
+                        })()}>{called(s)}{s.asleep ? ' (asleep)' : ''}</Button>
                       ))}
+                      {folder && !team.some(s => !s.asleep) && <Button key={`in:${t.num}`} onPress={() => startIn(folder)}>New session in {t.project}</Button>}
                       {remove(t, 'Remove')}
                     </Box>
                   )}

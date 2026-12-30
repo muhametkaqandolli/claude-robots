@@ -467,6 +467,23 @@ test('a session shows the PR its log names last', async (t) => {
   assert.deepEqual([s.pr.number, s.pr.url, s.pr.text, s.branch], [2, 'https://github.com/o/r/pull/2', 'ready to merge, CI green', 'feat/x']);
 });
 
+test('a robot without a name sleeps too, until it is let go or quiet for 3 days', async (t) => {
+  const DAY = 24 * 3600e3, { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [{ num: 1, project: 'blog', title: 'T', status: 'todo', rank: 1 }] }) }, t);
+  const files = { file: path.join(dir, 'crew.json'), board: path.join(dir, 'board.json') };
+  const again = async () => { const c = new Crew(files); await c.load(); return c; };
+  const robot = (n, link = 'claude://x') => ({ key: `local_${n}`, id: `s${n}`, title: 'T', project: 'blog', home: 'blog', link });
+  const asleep = async (c, now, running = []) => (await c.asleep(running, now)).map((r) => r.key);
+  let c = await again();
+  assert.deepEqual(await asleep(c, NOW, [robot(1), robot(2), robot(3), robot(4), robot(5, null)]), []);
+  await c.rename(robot(2), 'Memi'); await c.tasks(); await c.assign(1, 'local_3');
+  c = await again(); // the server restarted meanwhile
+  assert.deepEqual(await asleep(c, NOW + DAY, [robot(4)]), ['local_1', 'local_2', 'local_3'], 'a terminal session has no link to open it again');
+  assert.deepEqual(await asleep(c, NOW + 3.5 * DAY), ['local_2', 'local_3', 'local_4'], 'a name or a to-do keeps it, and it counts from when it last ran');
+  c.queues.set('local_3', newQueue()); await c.letGo('local_3'); await c.letGo('local_2');
+  c = await again();
+  assert.deepEqual([await asleep(c, NOW + 3.5 * DAY), (await c.tasks())[0].robot, c.queues.size], [['local_4'], null, 0], 'its to-do is free again');
+});
+
 test('names keep a robot while it sleeps, and tasks follow the board', async (t) => {
   const task = (num, status, rank, more) => ({ id: `t${num}`, num, project: 'web-shop', title: `Task ${num}`, status, rank, ...more });
   const { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [task(1, 'todo', 2), task(2, 'done', 1), task(3, 'doing', 9), task(4, 'todo', 1), { num: 'x' }] }) }, t);
@@ -487,7 +504,7 @@ test('names keep a robot while it sleeps, and tasks follow the board', async (t)
   await fs.writeFile(files.board, JSON.stringify({ tasks: [task(1, 'done', 2)] })); await fs.utimes(files.board, 1, 1);
   assert.deepEqual(await c.tasks(), []);
   assert.doesNotMatch(await fs.readFile(files.file, 'utf8'), /"1"/, 'a done task leaves its robot');
-  await c.rename(robot, ' '); assert.deepEqual(await (await again()).asleep([]), []);
+  await c.rename(robot, ' '); assert.deepEqual((await (await again()).asleep([])).map((r) => r.name), [null], 'without a name it still sleeps');
   c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW), c.collect('s', NOW)], ['hi', null]);
   c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
 });
@@ -590,7 +607,19 @@ test('a queue goes on only when its task is finished', () => {
   assert.equal(look(61_000), null); assert.match(q.note, /did not start/);
   finish(q); assert.deepEqual(waitingIn(q, tasks), []); assert.equal(outcome(q, { how: 'finished' }), false);
   assert.match(look(1000).end, /3 tasks finished/);
-  const gone = newQueue(); assert.equal(step(gone, { session: undefined, tasks, now: 0 }), null); assert.match(step(gone, { session: { asleep: true }, tasks, now: 61_000 }).end, /closed/);
+  const gone = newQueue(); assert.equal(step(gone, { session: undefined, tasks, now: 0 }), null); assert.match(step(gone, { session: undefined, tasks, now: 121_000 }).end, /closed/);
+});
+
+test('a queue pauses while its session sleeps, and never starts by itself after an hour', () => {
+  const MIN = 60_000, tasks = [{ num: 1, status: 'todo' }, { num: 2, status: 'todo' }], awake = { state: 'resting', since: 0 }, asleep = { ...awake, asleep: true };
+  const look = (q, session, now) => step(q, { session, tasks, limits: null, listens: true, now });
+  const fresh = () => { const q = newQueue(); assert.equal(look(q, awake, 10 * MIN).send.num, 1); q.began = true; finish(q); return q; };
+  const short = fresh(); for (let m = 11; m < 69; m++) assert.equal(look(short, asleep, m * MIN), null);
+  assert.equal(look(short, awake, 69 * MIN).send.num, 2, 'back in time: it goes on');
+  assert.match(look(fresh(), asleep, 71 * MIN).end, /over an hour/);
+  assert.match(look(JSON.parse(JSON.stringify(fresh())), awake, 3 * 24 * 60 * MIN).end, /over an hour/, 'the computer was off for days');
+  const long = fresh(); for (let m = 11; m < 300; m++) look(long, { state: 'working', since: 0 }, m * MIN);
+  assert.equal(look(long, awake, 300 * MIN).send.num, 2, 'at work for hours is no pause');
 });
 
 test('while a background command runs, a queue calls nothing stuck, a task waits and no alert says done', () => {
@@ -732,6 +761,12 @@ test('a task goes only to a session in its own project folder', async (t) => {
   const all = (await (await post('report', { session: 's1', waiting: [], limits: null })).json()).sessions;
   assert.deepEqual([all.length, all.filter((s) => s.asleep).map((s) => s.home)], [5, ['Web-Shop']]);
   for (const x of all) whole(x, 'id key name asleep helpers reload context queue title project home state waits doing link step pr branch');
+  assert.equal((await post('gone', { robot: 'local_3' })).status, 409, 'it runs');
+  await fs.rm(path.join(dir, 'sessions/3.json')); // it sleeps too, without a name
+  const names = async () => (await (await post('report', { session: 's1', waiting: [], limits: null })).json()).sessions.filter((s) => s.asleep).map((s) => s.key).sort();
+  assert.deepEqual(await names(), ['local_2', 'local_3']);
+  assert.deepEqual([(await post('gone', { robot: 'local_3' })).status, (await post('gone', { robot: 'nobody' })).status, await names()], [204, 409, ['local_2']]);
+  await fs.writeFile(path.join(dir, 'sessions/3.json'), session(3, 'C:\\projects\\bakery')['sessions/3.json']);
   await fs.writeFile(path.join(dir, 'sessions/2.json'), session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1')['sessions/2.json']);
   for (const id of ['s4', 's5']) await post('report', { session: id, waiting: [], limits: null });
   for (const [task, robot] of [[1, 'local_4'], [4, 'local_1'], [4, 'local_5']]) assert.equal((await post('assign', { task, robot })).status, 409, `${task} to ${robot}`); // a copy elsewhere; general has no folder

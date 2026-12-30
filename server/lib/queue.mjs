@@ -2,7 +2,9 @@
 // session said the last one is finished (or the board says so), never just because it went quiet.
 const IDLE_MS = 5000; // quiet for so long before the next task goes in
 const START_MS = 60_000; // a prompt that started nothing by then got lost
-const GONE_MS = 60_000; // a closed session ends its queue, so that opening it days later starts nothing
+const LOOK_MS = 60_000; // how often a queue notes that its session is awake
+const GONE_MS = 120_000; // a closed session ends its queue
+const AWAY_MS = 3600_000; // so does a long sleep, of the session or the computer, so that opening it days later starts nothing
 const STUCK_MS = 60_000; // tell the person after so long, once per stop
 
 /** The plan limit that is nearly used up, if any: a queue stops there, and the robots mod asks once more. */
@@ -12,7 +14,7 @@ export function tightLimit(l) {
   return null;
 }
 
-export const newQueue = () => ({ current: null, sentAt: 0, began: false, past: [], note: null, how: null, asked: false, quietAt: null, told: false, goneAt: null });
+export const newQueue = () => ({ current: null, sentAt: 0, began: false, past: [], note: null, how: null, asked: false, quietAt: null, told: false, awakeAt: null });
 
 /** What waits in this queue: the robot's open tasks that nobody else is needed for and that it hasn't had yet. */
 export const waitingIn = (q, tasks) => tasks.filter((t) => t.status !== 'waiting' && t.num !== q.current && !q.past.includes(t.num));
@@ -29,11 +31,10 @@ export function finish(q) { q.past.push(q.current); Object.assign(q, { current: 
 /** One look at a queue. Changes it, and returns what to do: { send: task }, { stuck: text }, { end: text } or null.
  *  `tasks`: the open board tasks of this robot; `listens`: whether its mod reports. */
 export function step(q, { session, tasks, limits, listens, now }) {
-  if (!session || session.asleep) {
-    q.goneAt ??= now;
-    return now - q.goneAt > GONE_MS ? { end: 'its session was closed' } : null;
-  }
-  q.goneAt = null;
+  q.awakeAt ??= now;
+  if (now - q.awakeAt > (session ? AWAY_MS : GONE_MS)) return { end: session ? 'it stood still for over an hour. Start it again when you like' : 'its session was closed' };
+  if (!session || session.asleep) return null;
+  if (now - q.awakeAt >= LOOK_MS) q.awakeAt = now;
   if (session.state === 'working') { if (q.current !== null) { q.began = true; if (!q.asked) q.note = q.how = null; } q.quietAt = null; q.told = false; return null; }
   if (session.state === 'needs') { if (q.current !== null) q.began = true; q.quietAt = null; return null; } // the robot itself says so
   if (now - session.since < IDLE_MS) return null;

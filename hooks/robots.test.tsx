@@ -11,7 +11,7 @@ const VIEW = {
   ],
   tasks: [
     { num: 233, project: 'web-shop', title: 'Review the guide', status: 'waiting', robot: null },
-    ...[1, 2, 3, 4, 5, 6].map(n => ({ num: n, project: 'web-shop', title: `Task ${n}`, status: 'todo', robot: n === 1 ? 'local_other' : null })),
+    ...[1, 2, 3, 4, 5, 6, 7].map(n => ({ num: n, project: 'web-shop', title: `Task ${n}`, status: 'todo', robot: n === 1 ? 'local_other' : null })),
     { num: 20, project: 'sudoku', title: 'Hints', status: 'todo', robot: null },
     { num: 21, project: 'gone', title: 'Lost', status: 'todo', robot: null },
     { num: 9, project: 'bakery', title: 'Orders', status: 'doing', robot: 'local_zz' },
@@ -121,20 +121,47 @@ test('to-dos open per project, are given to a robot, and start there', async ($,
   expect(await ui.find({ key: 'give:2' })).toBeUndefined() // closed at first
   await ui.press({ key: 'p:web-shop' })
   expect(await ui.find({ key: 'give:5' })).toBeDefined()
-  expect(await ui.find({ key: 'give:6' })).toBeUndefined()
+  expect(await ui.find({ key: 'give:7' })).toBeUndefined()
   expect(await ui.find({ key: 'give:233' })).toBeUndefined() // waits for someone else
   await ui.press({ key: 'all' })
-  expect(await ui.find({ key: 'give:6' })).toBeDefined()
+  expect(await ui.find({ key: 'give:7' })).toBeDefined()
   await ui.press({ key: 'give:2' })
   for (const key of ['to:local_other', 'to:term', 'to:local_zz']) expect(await ui.find({ key })).toBeUndefined() // other projects
   await ui.press({ key: 'to:local_me' })
-  await ui.press({ key: 'give:1' })
-  await ui.press({ key: 'to:nobody' })
+  await ui.press({ key: 'back:1' })
   await ui.press({ key: 'go:1' })
   expect(sent.decided).toEqual([['assign', { task: 2, robot: 'local_me' }], ['assign', { task: 1, robot: null }], ['start', { task: 1 }]])
   expect(await ui.find({ key: 'go:9' })).toBeUndefined() // its robot sleeps
   await ui.press({ key: 'p:web-shop' })
   expect(await ui.find({ key: 'give:2' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a given to-do leaves the list, and Take back is on its robot unless that works on it', async ($, on) => {
+  let now = 'todo', status = 'todo', robot = 'local_other'
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
+    tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, status: t.num === 1 ? status : 'todo', robot: t.num === 1 ? robot : null, now: t.num === 1 ? now : 'todo' })) }))
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Button', text: 'web-shop 1' })).toBeDefined() // counts only what is left to give
+  await ui.press({ key: 'p:web-shop' })
+  expect(await ui.find({ key: 'give:2' })).toBeDefined()
+  expect(await ui.find({ key: 'give:1' })).toBeUndefined()
+  for (const [state, can] of [['todo', true], ['sent', false], ['working', false], ['needs', false], ['paused', true], ['failed', true], ['asks', true], ['finished', true]] as const) {
+    now = state
+    await clock.advance(6000)
+    expect([state, !!(await ui.find({ key: 'back:1' }))]).toEqual([state, can])
+  }
+  await ui.press({ key: 'back:1' })
+  expect(sent.decided).toEqual([['assign', { task: 1, robot: null }]])
+  now = status = 'waiting' // for someone else: the list would not show it
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'back:1' })).toBeUndefined()
+  now = status = 'todo'
+  robot = 'local_closed' // no such robot any more
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'give:1' })).toBeDefined()
   await ui.unmount()
 })
 

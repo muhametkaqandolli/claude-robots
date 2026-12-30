@@ -259,8 +259,8 @@ async function closeSession($: EngineInterface, s: RobotSession) {
 
 async function setSound($: EngineInterface, on: boolean) {
   try {
-    const { ok } = await post($, 'sound', { on })
-    if (!ok) $.ui.toast("Couldn't change the sound.")
+    const { ok, text } = await post($, 'sound', { on })
+    if (!ok) $.ui.toast(text, { timeoutMs: 12_000 })
     await report($)
   } catch {
     $.ui.toast('The dashboard server does not answer.')

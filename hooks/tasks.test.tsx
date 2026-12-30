@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { parseBoard, serialize } from './board'
+import { addTask, parseBoard, serialize, updateTask } from './board'
 
 const FILE = 'C:/Users/me/.claude/robots/board.json'
 const SETTINGS = 'C:/Users/me/.claude/robots/settings.json'
@@ -19,11 +19,12 @@ test('the board draws on desktop and terminal, and Done moves a task with a burs
   on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
   on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
     files.set(key(e.path), e.text)
     mtime++
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
-  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, version: mtime, isLink: false } }))
   const toasts: string[] = []
   on('ui.toast', ($, e) => {
     toasts.push(e.text)
@@ -77,11 +78,12 @@ test('the pane shows one project at a time, and a task typed in goes to the one 
   on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
   on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
     files.set(key(e.path), e.text)
     mtime++
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
-  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, version: mtime, isLink: false } }))
   const status: string[] = []
   on('ui.status', ($, e) => {
     status.push(e.text ?? '')
@@ -117,11 +119,12 @@ test('a session in a new project folder shows that project and files new tasks u
   on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
   on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
     files.set(key(e.path), e.text)
     mtime++
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
-  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, version: mtime, isLink: false } }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -152,5 +155,88 @@ test('a session in a new project folder shows that project and files new tasks u
 
   await ui.input({ key: 'add:0', text: 'Daily puzzle' })
   expect(board().find(t => t.id === 'daily-puzzle')?.project).toBe('sudoku')
+  await ui.unmount()
+})
+
+/** A board that other sessions write too: `meanwhile` runs once, right after this session's next read. */
+function shared(on: any, text: string) {
+  const file = { text, version: 1, meanwhile: null as null | (() => void) }
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  on('fs.exists', () => ({ value: true }))
+  on('fs.read', (_: any, e: any) => {
+    if (!e.path.replace(/\\/g, '/').endsWith('/board.json')) return { value: '{}' }
+    const value = file.text, then = file.meanwhile
+    file.meanwhile = null
+    then?.()
+    return { value }
+  })
+  on('fs.write', (_: any, e: any) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== file.version) return { value: { isSet: false, version: file.version } }
+    file.text = e.text
+    file.version++
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: file.version } }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: file.version, version: file.version, isLink: false } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  return file
+}
+
+test('two sessions that change the board at the same moment lose nothing', async ($, on) => {
+  mock.clock(on)
+  const file = shared(on, START)
+  const theirs = (change: (tasks: ReturnType<typeof parseBoard>) => ReturnType<typeof parseBoard>) => () => {
+    file.text = serialize(change(parseBoard(file.text)))
+    file.version++
+  }
+  const board = () => parseBoard(file.text)
+
+  file.meanwhile = theirs(tasks => addTask(tasks, { title: 'Theirs' }, '2026-12-30').tasks)
+  const added = JSON.stringify(await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Mine' } as any))
+  expect(board().map(t => [t.num, t.title])).toEqual([[1, 'Export the orders as CSV'], [2, 'Opening hours'], [3, 'Price list'], [4, 'Theirs'], [5, 'Mine']])
+  expect(added).toContain('Added #5') // the number it really got
+
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  await ui.press({ key: 't:a7' })
+  file.meanwhile = theirs(tasks => updateTask(tasks, 'hours', { status: 'done' }, '2026-12-30'))
+  await ui.press({ key: 'mv:a7:doing' })
+  expect([board().find(t => t.id === 'a7')?.status, board().find(t => t.id === 'hours')?.status]).toEqual(['doing', 'done'])
+  await ui.unmount()
+})
+
+test('a board that is still being written is read again, never replaced', async ($, on) => {
+  const clock = mock.clock(on)
+  const file = shared(on, START.slice(0, 40))
+  const adding = $.tool.call({ tool: 'mcp__robots__task_add', title: 'Mine' } as any)
+  await clock.advance(100)
+  file.text = START
+  file.version++
+  await clock.advance(1000)
+  expect(JSON.stringify(await adding)).toContain('Added #4')
+  expect(parseBoard(file.text)).toHaveLength(4)
+
+  const broken = file.text = START.slice(0, 40) // for good, such as after a slip in an editor
+  file.version++
+  const refused = $.tool.call({ tool: 'mcp__robots__task_add', title: 'Again' } as any).then(JSON.stringify, String)
+  await clock.advance(10_000)
+  expect(await refused).toContain('Could not write the board file')
+  expect(file.text).toBe(broken)
+})
+
+test('what another session changed shows in the pane, also after Claude read the board here', async ($, on) => {
+  const clock = mock.clock(on)
+  const file = shared(on, START)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'board' } }))
+  on('tool.register', (_: any, e: any) => ({ value: { tool: `mcp__robots__${e.name}` } }))
+  on('session.root', () => ({ value: 'C:\\Users\\me' }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: 'C:\\Users\\me', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  file.text = serialize(addTask(parseBoard(file.text), { title: 'Theirs' }, '2026-12-30').tasks)
+  file.version++
+  await $.tool.call({ tool: 'mcp__robots__board' } as any)
+  await clock.advance(3000)
+  expect(await ui.find({ key: 't:theirs' })).toBeDefined()
   await ui.unmount()
 })

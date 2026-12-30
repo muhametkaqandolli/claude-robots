@@ -206,8 +206,8 @@ test('a to-do shows its labels and goes off the board only after a second press'
     for (let i = 0; i < 200; i++) await null // slow enough that two changes at once would both read the old board
     return { value }
   })
-  on('fs.write', (_: any, e: any) => { written.push(e.text ?? e.content ?? e.data); return { value: undefined } })
-  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: written.length, isLink: false } }))
+  on('fs.write', (_: any, e: any) => { if (e.ifVersion !== written.length + 1) return { value: { isSet: false, version: written.length + 1 } }; written.push(e.text ?? e.content ?? e.data); return { value: { isSet: true, version: written.length + 1 } } })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: written.length, version: written.length + 1, isLink: false } }))
   let now = 'todo'
   const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, now: t.num === 1 ? now : t.status, priority: t.num === 1 ? 'high' : null, impact: t.num === 1 ? 'low' : null })) }))
   await start($)
@@ -439,7 +439,7 @@ test('an alert shows once, not for this session and not for what happened before
   let alerts: any[] = [{ id: 5, kind: 'done', session: 'other', text: 'old' }]
   const { clock, sent } = world(on, () => true, () => alerts)
   on('fs.read', () => ({ value: '[]' }))
-  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 2, mtimeMs: 1, isLink: false } }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 2, mtimeMs: 1, version: 1, isLink: false } }))
   await start($)
   await clock.advance(3000)
   alerts = [...alerts, { id: 6, kind: 'needs', session: 'other', text: 'bakery needs you' }, { id: 7, kind: 'done', session: 'me', text: 'mine' }]

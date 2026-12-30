@@ -6,10 +6,13 @@ const LOOK_MS = 5000;
 const CODE = /\.(tsx?|m?js|json|md)$/, NOT_LOADED = /\.test\.|(^|[\\/])(README\.md|CLAUDE\.md|tsconfig\.json|types[\\/].*)$|^(server|tools)[\\/]/i; // this mod's own server is restarted, not reloaded
 const read = async (f) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return null; } };
 
+const SKIP = /^(\.git|node_modules|server|tools)$/i; // in a plugin's own folder: big, and no session loads them
+
 /** When a file of this plugin that a session loads was last saved; 0 without one. */
 async function savedAt(dir) {
-  let files = [];
-  try { files = (await fs.readdir(dir, { recursive: true })).filter((f) => CODE.test(f) && !NOT_LOADED.test(f) && !/node_modules/.test(f)); } catch { /* moved away */ }
+  const inside = async (name) => { try { return (await fs.readdir(path.join(dir, name), { recursive: true })).map((f) => path.join(name, f)); } catch { return [name]; } }; // a file
+  const top = (await fs.readdir(dir).catch(() => [])).filter((name) => !SKIP.test(name)); // none: moved away
+  const files = (await Promise.all(top.map(inside))).flat().filter((f) => CODE.test(f) && !NOT_LOADED.test(f) && !/node_modules/.test(f));
   const times = await Promise.all(files.map((f) => fs.stat(path.join(dir, f)).then((s) => s.mtimeMs, () => 0)));
   return Math.max(0, ...times);
 }

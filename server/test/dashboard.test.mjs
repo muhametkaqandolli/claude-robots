@@ -544,7 +544,8 @@ test('a robot says why it stopped, and Continue does not start it over', async (
   let server = await run();
   const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
   const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json();
-  const until = async (now) => { let r; for (let i = 0; i < 40; i++) { r = (await report()).tasks[0]; if (r.now === now) return r; await new Promise((x) => setTimeout(x, 100)); } assert.fail(`${r.now}, not ${now}`); };
+  // longer than the 10 seconds a card says "sent" after Start
+  const until = async (now) => { let r; for (let i = 0; i < 150; i++) { r = (await report()).tasks[0]; if (r.now === now) return r; await new Promise((x) => setTimeout(x, 100)); } assert.fail(`${r.now}, not ${now}`); };
   const be = (status) => fs.writeFile(path.join(dir, 'sessions/1.json'), file(status));
   const say = (outcome, note) => post('outcome', { session: 'app', outcome, note });
   await report(); await post('assign', { task: 1, robot: 'local_1' });

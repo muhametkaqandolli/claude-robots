@@ -159,6 +159,33 @@ test('running sessions: ended ones and broken files are skipped, results clear a
   assert.deepEqual([list[0].project, list[0].state, list[0].doing], ['sudoku', 'working', 'Run the tests']);
 });
 
+test('a command, helper or monitor that runs on in the background is not your turn', async (t) => {
+  const started = (id, result, at = NOW) => JSON.stringify({ type: 'user', timestamp: iso(at), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, toolUseResult: result });
+  const note = (id, status) => `<task-notification>\n<task-id>${id}</task-id>\n${status ? `<status>${status}</status>\n` : ''}</task-notification>`;
+  const ended = (id, status) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW), content: note(id, status) });
+  const bash = (at = NOW) => [answer('m1', at, { content: [use('t1', 'Bash', { command: 'secret', description: 'Run the tests' })] }), started('t1', { stdout: '', backgroundTaskId: 'b1' }, at)];
+  const look = async (log, { at = NOW, status = 'idle', now = NOW } = {}) => {
+    const { dir, logs } = await setup({ 'sessions/1.json': JSON.stringify({ pid: 1, sessionId: 's1', cwd: 'C:\\projects\\bakery', startedAt: NOW - HOUR, status, statusUpdatedAt: at }), 'projects/p/s1.jsonl': log }, t);
+    const [s] = await liveSessions({ sessionsDir: path.join(dir, 'sessions'), projectsDir: 'C:/projects', logs, now, isAlive: () => true });
+    return [s.state, s.waits, s.doing];
+  };
+  const runs = ['done', true, 'Still running: Run the tests'], yours = ['done', false, 'Finished. Your turn'];
+  assert.deepEqual(await look(bash()), runs);
+  assert.deepEqual(await look(bash(), { at: NOW - 40 * 60e3 }), ['resting', false, runs[2]], 'a web server never ends: it rests, and says what runs');
+  assert.equal((await look(bash(), { status: 'busy' }))[1], false, 'still at work itself');
+  for (const how of ['completed', 'failed', 'killed']) assert.deepEqual(await look([...bash(), ended('b1', how)]), yours, how);
+  assert.deepEqual(await look([...bash(), ended('b2', 'completed')]), runs, 'another one ended');
+  assert.deepEqual(await look([...bash(), started('t9', { stdout: note('b1', 'completed') })]), runs, 'only text that a command printed');
+  assert.deepEqual(await look([...bash(), answer('m2', NOW, { content: [use('t2', 'TaskStop', { task_id: 'b1' })] })]), yours, 'stopped by hand');
+  assert.deepEqual(await look(bash(NOW - 2 * HOUR)), yours, 'it ended with the Claude Code that ran it');
+  const more = [answer('m3', NOW, { content: [use('t3', 'Agent', { description: 'Review it' })] }), started('t3', { isAsync: true, agentId: 'a1' })];
+  assert.deepEqual(await look(more), ['done', true, 'Still running: Helper: Review it']);
+  assert.deepEqual(await look([...bash(), ...more]), ['done', true, 'Still running: Run the tests, and 1 more']);
+  const monitor = [answer('m4', NOW, { content: [use('t4', 'Monitor', { description: 'x' })] }), started('t4', { taskId: 'w1', timeoutMs: 60e3, persistent: false }), ended('w1')];
+  assert.equal((await look(monitor))[1], true, 'an event does not end it');
+  assert.equal((await look(monitor, { now: NOW + 61e3 }))[1], false, 'its time is up');
+});
+
 test('only sessions of the Claude app get a link, and only with a well-formed id', () => {
   assert.equal(appLink('local_1234abcd-0000-4000-8000-000000000000'), 'claude://claude.ai/epitaxy/local_1234abcd-0000-4000-8000-000000000000');
   for (const bad of [undefined, null, '', 'last', 'local_', 'local_a&source=x', 'javascript:alert(1)', 'local_' + 'a'.repeat(65)]) assert.equal(appLink(bad), null);
@@ -465,6 +492,18 @@ test('a queue goes on only when its task is finished', () => {
   const gone = newQueue(); assert.equal(step(gone, { session: undefined, tasks, now: 0 }), null); assert.match(step(gone, { session: { asleep: true }, tasks, now: 61_000 }).end, /closed/);
 });
 
+test('while a background command runs, a queue calls nothing stuck, a task waits and no alert says done', () => {
+  const T = 1_000_000, task = { num: 1, status: 'doing', robot: 'r' }, session = (waits, more) => ({ id: 'a', project: 'blog', title: 't', state: 'done', waits, since: T, ...more });
+  const q = { ...newQueue(), current: 1, sentAt: T, began: true }, look = (waits, now) => step(q, { session: session(waits), tasks: [task], limits: null, listens: true, now });
+  assert.equal(look(true, T + 10e3), null); assert.equal(look(true, T + 500e3), null); assert.equal(q.note, null);
+  look(false, T + 501e3); assert.match(look(false, T + 562e3).stuck, /without saying/);
+  const now = (waits, said) => nowOf(task, { session: session(waits), started: { num: 1, at: 1, got: 1, said }, queue: null, robotTasks: [task], now: T });
+  assert.deepEqual([now(true), now(false), now(true, { outcome: 'needs_you' })], ['waiting', 'paused', 'asks']);
+  const alerts = new Alerts(), at = (s, now) => alerts.watch([s], now).map((a) => a.kind);
+  at(session(false, { state: 'working' }), 0); at(session(true), 60e3);
+  assert.deepEqual(at(session(true), 70e3), []); assert.deepEqual(at(session(false), 80e3), ['done'], 'once it ended');
+});
+
 test('the queue over the server: run, report, skip, stop, and it outlives a restart', async (t) => {
   const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [1, 2, 3].map((num) => ({ num, project: 'web-shop', title: `T${num}`, status: 'todo', rank: num })) }), 'projects/p/app.jsonl': [answer('m', NOW)],
     'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: Date.now() - 9000, status: 'idle', hostSessionId: 'local_1' }) }, t);
@@ -500,7 +539,8 @@ test('a robot says why it stopped, and Continue does not start it over', async (
   const file = (status) => JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: Date.now(), status, hostSessionId: 'local_1' });
   const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [{ num: 1, project: 'web-shop', title: 'T1', status: 'todo', rank: 1 }] }), 'projects/p/app.jsonl': [answer('m', NOW)], 'sessions/1.json': file('idle') }, t);
   const files = { settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') };
-  const run = async () => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); return server; };
+  let read;
+  const run = async () => { const { server, logs } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); read = logs; return server; };
   let server = await run();
   const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
   const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json();
@@ -522,6 +562,11 @@ test('a robot says why it stopped, and Continue does not start it over', async (
   await be('busy'); assert.equal((await until('working')).why, null, 'it works on, so its old word is gone');
   await say('needs_you', 'Which colour?'); await be('idle'); assert.equal((await until('asks')).why, 'Which colour?');
   assert.deepEqual(await robot(), ['done', false, 'Finished. Your turn']);
+  await fs.appendFile(path.join(dir, 'projects/p/app.jsonl'), [answer('m2', Date.now(), { content: [use('t1', 'Bash', { description: 'Start the site' })] }),
+    JSON.stringify({ type: 'user', timestamp: iso(Date.now()), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1' }] }, toolUseResult: { backgroundTaskId: 'b1' } })].join('\n') + '\n');
+  for (let i = 0; i < 100 && ![...read.files.values()].some((f) => f.live.background.size); i++) await new Promise((r) => setTimeout(r, 100)); assert.deepEqual(await robot(), ['done', false, 'Finished. Your turn'], 'it asks you, whatever still runs');
+  await be('busy'); for (let i = 0; i < 100 && (await fs.readFile(files.crewFile, 'utf8')).includes('needs_you'); i++) await new Promise((r) => setTimeout(r, 100)); // it works on, so its word is gone
+  await be('idle'); await until('waiting'); assert.deepEqual(await robot(), ['done', true, 'Still running: Start the site']);
   await be('busy'); await until('working'); await say('finished', 'PR 18'); await be('idle'); await until('finished');
   await post('start', { task: 1 }); const { prompt } = await report();
   assert.match(prompt, /^I pressed Continue[^]*don't start it over/); assert.doesNotMatch(prompt, /move it to doing/);

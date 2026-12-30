@@ -44,6 +44,7 @@ export function step(q, { session, tasks, limits, listens, now }) {
     if (q.began && (!t || t.status === 'waiting')) finish(q); // the board says it: done, or waits for someone else
     else {
       if (!q.began && now - q.sentAt < START_MS) return null;
+      if (q.began && session.waits && !q.note) return null; // something it started still runs, and wakes it up
       q.note ??= !q.began ? 'The task did not start' : session.state === 'failed' ? 'Stopped on an error' : 'Stopped without saying it is finished';
       q.quietAt ??= now;
       if (q.told || now - q.quietAt < STUCK_MS) return null;

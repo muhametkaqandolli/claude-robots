@@ -53,9 +53,11 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
   const state = async () => {
     const sessions = await running(), tasks = await tasksFor(sessions);
     const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, note: q.note } : null; };
-    /** Its turn ended and it said that it waits for something else than you. */
-    const waits = (s) => ['done', 'resting'].includes(s.state) && !s.asleep && onTask({ started: crew.started(s.key), queue: crew.queues.get(s.key), robotTasks: tasks.filter((t) => t.robot === s.key) })?.said?.outcome === 'waiting';
-    return { sessions: sessions.map((s) => ({ ...s, queue: view(s.key), ...(waits(s) ? { waits: true, doing: 'Waiting. Nothing for you to do' } : { waits: false }) })),
+    /** Its own word on its task, once its turn ended. */
+    const said = (s) => (['done', 'resting'].includes(s.state) && !s.asleep ? onTask({ started: crew.started(s.key), queue: crew.queues.get(s.key), robotTasks: tasks.filter((t) => t.robot === s.key) })?.said?.outcome : null);
+    /** That word counts first; without one, what still runs in its background. */
+    const waiting = (s) => { const word = said(s); return word === 'waiting' ? { waits: true, doing: s.waits ? s.doing : 'Waiting. Nothing for you to do' } : word && s.waits ? { waits: false, doing: 'Finished. Your turn' } : {}; };
+    return { sessions: sessions.map((s) => ({ ...s, queue: view(s.key), ...waiting(s) })),
       tasks: tasks.map((t) => {
         const started = crew.started(t.robot), now = nowOf(t, { session: sessions.find((s) => s.key === t.robot), started, queue: crew.queues.get(t.robot), robotTasks: tasks.filter((x) => x.robot === t.robot) });
         return { ...t, now, why: ['asks', 'waiting', 'finished'].includes(now) && started?.num === t.num ? started.said?.note ?? null : null };

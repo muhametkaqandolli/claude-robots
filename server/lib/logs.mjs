@@ -134,6 +134,7 @@ export class Logs {
 
   #line(line, f) {
     // most of a log is tool output: look at the text first, parse only the lines that matter
+    if (line.includes('"toolUseResult"') || line.includes('<task-notification>')) this.#background(line, f); // first: it needs the call's label
     if (line.includes('"tool_use_id"')) for (const m of line.matchAll(/"tool_use_id":"([^"]+)"/g)) {
       const adds = f.live.pending.get(m[1])?.adds, added = adds && /"Added #(\d+) to /.exec(line); // a new task that starts at once: only the answer has its number
       if (added) this.#pick(Number(added[1]), adds, f);
@@ -154,6 +155,22 @@ export class Logs {
     else if (o.subtype === 'stop_hook_summary') (o.hookInfos || []).forEach((h, i) => this.#event(`${o.uuid}:${i}`, t, 'hooks', hookLabel(h.command)));
   }
 
+  /** Keeps what a session left running when its call returned: a command, a helper or a monitor. */
+  #background(line, f) {
+    const calls = [...line.matchAll(/"tool_use_id":"([^"]+)"/g)].map((m) => f.live.pending.get(m[1])).filter(Boolean);
+    if (!line.includes('<task-notification>') && !/"backgroundTaskId":"|"isAsync":true/.test(line) && !calls.some((c) => c.name === 'Monitor')) return;
+    let o;
+    try { o = JSON.parse(line); } catch { return; }
+    const r = o.toolUseResult, id = r?.backgroundTaskId || (r?.isAsync && r.agentId) || (calls[0]?.name === 'Monitor' && r?.taskId);
+    if (o.type === 'user' && id) {
+      const t = Date.parse(o.timestamp);
+      f.live.background.set(id, { label: calls[0]?.label ?? 'a command', t, until: r.timeoutMs && !r.persistent ? t + r.timeoutMs : Infinity });
+    }
+    // the app's own note that one ended, not a text that quotes such a note; a monitor's event has no status
+    const note = o.type === 'queue-operation' ? o.content : o.type === 'user' ? o.message?.content : null;
+    if (typeof note === 'string' && note.startsWith('<task-notification>') && note.includes('<status>')) f.live.background.delete(/<task-id>([^<]+)</.exec(note)?.[1]);
+  }
+
   #assistant(o, t, f) {
     const m = o.message || {}, u = m.usage || {};
     f.live.failed = !!o.isApiErrorMessage;
@@ -170,6 +187,7 @@ export class Logs {
       const starts = c.input?.status === 'doing';
       f.live.pending.set(c.id, { name: c.name, label: describeTool(c.name, c.input), t, started: false, adds: starts && /^mcp__[\w-]+__task_add$/.test(c.name) ? t : null });
       if (starts && /^mcp__[\w-]+__task_update$/.test(c.name)) this.#pick(Number(String(c.input.id).replace('#', '')), t, f);
+      if (c.name === 'TaskStop') f.live.background.delete(c.input?.task_id);
       f.live.steps.take(c.id, c.name, c.input);
       if (!BOOKKEEPING.test(c.name)) this.#event(c.id, t, 'tools', toolLabel(c.name));
       if (c.name === 'Skill') this.#event(`${c.id}:s`, t, 'skills', c.input?.skill);
@@ -193,4 +211,4 @@ export class Logs {
   }
 }
 
-const newLive = () => ({ pending: new Map(), failed: false, logsStarts: false, model: null, pr: null, steps: new Steps() });
+const newLive = () => ({ pending: new Map(), background: new Map(), failed: false, logsStarts: false, model: null, pr: null, steps: new Steps() });

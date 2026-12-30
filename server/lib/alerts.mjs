@@ -31,7 +31,7 @@ export class Alerts {
         if (busy) w.busyAt ??= now;
         w.state = s.state; w.since = now; w.told = false;
       }
-      if (w.told || now - w.since < HOLD_MS) continue;
+      if (w.told || now - w.since < HOLD_MS || (s.state === 'done' && s.waits)) continue; // not done while something it started still runs
       w.told = true;
       const worked = w.busyAt === null ? 0 : w.since - w.busyAt;
       if (!busy) w.busyAt = null;

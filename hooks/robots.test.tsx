@@ -59,12 +59,19 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown) }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown) }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
   on('prompt.submit', (_: any, e: any) => { sent.prompts.push(e.text); return { text: e.text } })
-  on('mcp.call', (_: any, e: any) => { sent.closed.push(e); return { value: { content: [{ type: 'text', text: sent.refuse ? 'It is still working.' : 'Archived.' }], isError: sent.refuse } } })
+  on('mcp.call', (_: any, e: any) => {
+    if (JSON.stringify(e).includes('get_session')) {
+      sent.looked.push(e)
+      return { value: { content: [{ type: 'text', text: sent.app ?? JSON.stringify({ isArchived: sent.closed.length > 0 && !sent.refuse }) }], isError: sent.app !== null } }
+    }
+    sent.closed.push(e)
+    return { value: { content: [{ type: 'text', text: sent.refuse ? 'It is still working.' : 'Archived.' }], isError: sent.refuse } }
+  })
   on('tool.register', () => ({ value: { tool: 'mcp__robots__queue_task' } }))
   on('session.id', () => ({ value: 'me' }))
   on('session.info', () => ({ value: { platform } }))
@@ -104,7 +111,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
     if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
-    if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
+    if (/\/api\/(name|assign|start|new|queue|outcome|project|review|gone)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)
     if (sent.refuse && e.url.endsWith('/api/sound')) return reply("Can't read settings.json", 409)
     return reply('', 204)
@@ -460,7 +467,44 @@ test('a session closes after a second press, and a refusal keeps its robot', asy
   await ui.press({ key: 'ask:local_zz' })
   await ui.press({ key: 'close:local_zz' })
   expect(JSON.stringify(sent.closed.at(-1))).toContain('"session_id":"local_zz"')
-  expect(sent.decided).toEqual([['name', { robot: 'local_zz', name: '' }]])
+  expect(sent.decided).toEqual([['gone', { robot: 'local_zz' }]])
+  await ui.unmount()
+})
+
+test('an app that gives no clear answer lets no robot go', async ($, on) => {
+  const { clock, sent } = world(on)
+  sent.app = 'The app is busy.'
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect(sent.looked.length).toBe(1)
+  expect(sent.decided).toEqual([])
+  await ui.unmount()
+})
+
+test('a project whose robots all sleep still offers a new session', async ($, on) => {
+  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, folders: ['C:/projects', 'C:/projects/blog'], tasks: [{ num: 30, project: 'blog', title: 'Post', status: 'todo', robot: null }] }))
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  await ui.press({ key: 'p:blog' })
+  await ui.press({ key: 'give:30' })
+  expect(JSON.stringify(await ui.find({ key: 'to:local_zz' }))).toContain('(asleep)')
+  expect(await ui.find({ key: 'in:30' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a sleeping robot goes when the app says its session is archived or deleted, and only then', async ($, on) => {
+  const { clock, sent } = world(on)
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(9000)
+  expect(sent.looked.length).toBe(1) // only the sleeping one, and not with every report
+  expect(JSON.stringify(sent.looked[0])).toContain('"session_id":"local_zz"')
+  expect(sent.decided).toEqual([])
+  sent.app = 'Session local_zz not found.'
+  await clock.advance(5 * 60_000)
+  expect(sent.decided).toEqual([['gone', { robot: 'local_zz' }]])
   await ui.unmount()
 })
 

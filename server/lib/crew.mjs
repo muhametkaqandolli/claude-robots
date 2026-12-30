@@ -7,6 +7,9 @@ const LEVELS = ['high', 'medium', 'low'];
 const level = (v) => (LEVELS.includes(v) ? v : null);
 const weight = (v) => (level(v) ? LEVELS.indexOf(v) : 1); // no label counts as medium
 
+const KEEP_MS = 3 * 24 * 3600e3; // a sleeping robot without a name or a to-do stays so long
+const SEEN_MS = 10 * 60_000; // how exactly it is kept when a session last ran
+
 export class Crew {
   #file; #board; #robots = new Map(); #tasks = new Map(); #inbox = new Map(); #started = new Map(); #seen = new Map(); #saving = Promise.resolve(); #boardAt = -1; #open = [];
 
@@ -36,22 +39,37 @@ export class Crew {
 
   name(key) { return this.#robots.get(key)?.name ?? null; }
 
-  /** Names the robot of a running session, which keeps it here when the session isn't running. An empty name lets it go. */
+  /** Names a robot, which keeps it here however long its session sleeps. An empty name takes the name away. */
   async rename({ key, id, title, project, home, link }, name) {
     const clean = name.replace(/\s+/g, ' ').trim().slice(0, 30);
-    if (clean) this.#robots.set(key, { name: clean, id, title, project, home, link }); else this.#robots.delete(key);
+    if (clean || link) this.#robots.set(key, { name: clean || null, id, title, project, home, link, seen: Date.now() }); else this.#robots.delete(key);
     await this.#save();
   }
 
-  /** Named robots whose session isn't among the running ones; keeps what is known of the running ones up to date. */
-  async asleep(running) {
+  /** The robots whose session isn't running: the Claude app ends quiet ones when memory is short, and opens them again.
+   *  Keeps what is known of the running ones, and forgets those that have slept for days without a name or a to-do. */
+  async asleep(running, now = Date.now()) {
     let changed = false;
-    for (const s of running) {
-      const r = this.#robots.get(s.key);
-      if (r && ['id', 'title', 'project', 'home', 'link'].some((k) => r[k] !== s[k])) { Object.assign(r, { id: s.id, title: s.title, project: s.project, home: s.home, link: s.link }); changed = true; }
+    for (const { key, id, title, project, home, link } of running) {
+      const r = this.#robots.get(key), is = { id, title, project, home, link };
+      if (!r && !link) continue; // one in a terminal can't be opened again
+      if (r && now - (r.seen ?? 0) < SEEN_MS && Object.keys(is).every((k) => r[k] === is[k])) continue;
+      this.#robots.set(key, { name: null, ...r, ...is, seen: now }); changed = true;
+    }
+    const given = new Set(this.#tasks.values()), out = [];
+    for (const [key, { seen = now, ...r }] of this.#robots) {
+      if (!r.link || running.some((s) => s.key === key)) continue;
+      if (r.name || given.has(key) || now - seen < KEEP_MS) out.push({ key, ...r }); else { this.#robots.delete(key); changed = true; }
     }
     if (changed) await this.#save();
-    return [...this.#robots].filter(([key, r]) => r.link && !running.some((s) => s.key === key)).map(([key, r]) => ({ key, ...r }));
+    return out;
+  }
+
+  /** A robot whose session was archived or deleted: its to-dos go back to the list. */
+  async letGo(key) {
+    for (const [num, k] of this.#tasks) if (k === key) this.#tasks.delete(num);
+    for (const m of [this.#robots, this.queues, this.#started]) m.delete(key);
+    await this.#save();
   }
 
   /** The open tasks of the board, each with the robot it was given to. Only ever reads the board. */

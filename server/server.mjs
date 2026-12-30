@@ -56,7 +56,7 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
   /** The sessions and tasks as the pane shows them, each robot with its queue. */
   const state = async () => {
     const sessions = await running(), tasks = await tasksFor(sessions);
-    const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, note: q.note } : null; };
+    const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, note: q.note ?? (sessions.find((s) => s.key === key)?.asleep ? 'Its session sleeps. Open it within an hour, and it goes on' : null) } : null; };
     /** Its own word on its task, once its turn ended. */
     const said = (s) => (['done', 'resting'].includes(s.state) && !s.asleep ? onTask({ started: crew.started(s.key), queue: crew.queues.get(s.key), robotTasks: tasks.filter((t) => t.robot === s.key) })?.said?.outcome : null);
     /** That word counts first; without one, what still runs in its background. */
@@ -132,6 +132,12 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
           await crew.start(to.key, num);
           crew.send(to.id, (goesOn ? goOnPrompt : taskPrompt)(task)); // the words come from the board, never from the caller
         }
+        return send(204, 'text/plain');
+      }
+      if (req.method === 'POST' && url.pathname === '/api/gone') { // the app says that its session was archived or deleted
+        const { robot: key } = json() ?? {};
+        if (!(await running()).find((s) => s.key === key)?.asleep) return send(409, 'text/plain', 'Only a sleeping robot can go.');
+        await crew.letGo(key);
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/review') {

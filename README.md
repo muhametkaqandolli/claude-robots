@@ -55,11 +55,12 @@ After a change to `projects` or `board`: `/reload-plugins`, and stop the server 
 
 Names and to-dos are edited in the Robots pane; the website only shows them. Both are kept in `~/.claude/robots/crew.json`.
 
-- **Names:** a named robot stays when its session isn't running, asleep; a click opens that session again. An empty name lets it go.
+- **Asleep:** the Claude app ends quiet sessions when memory is short. Their robots stay, asleep, and a click opens the session again. A sleeping robot goes when its session is archived or deleted (the mod asks the app every 5 minutes), or after 3 days if it has no name and no to-do. A session in a terminal can't be opened again, so its robot goes when it ends. (`asleep` in `server/lib/crew.mjs`.)
+- **Names:** a named robot stays however long its session sleeps.
 - **To-dos:** the open tasks of the board. Give one to a robot: it leaves the list and shows on that robot's card. Press Start there: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
 - **Review:** a free robot of a project has a Review button: pick Bugs & security (missing tests too), Speed & simpler code, Design & features, or Everything. For a single topic, type `/robots:review-project security` in the session. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in the queue too; one without labels counts as medium.
-- **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone.
+- **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone, but stays with one that sleeps.
 - **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.
 - **You are here:** the robot of the session you have open comes first, with a white frame.
 - **Started in the session itself:** type "Start #206" in a session and the task goes to its robot as soon as the session moves it to doing on the board. The server sees that in the session's log. Only for a task of that session's project, and a task you take back by hand stays taken back. (`pick` in `server/lib/crew.mjs`.)
@@ -75,7 +76,8 @@ A robot with two or more to-dos has "Run all, one by one". It takes them in boar
 - The next task starts only after the session reported the last one finished (the mod's tool `queue_task`), or the board says it is done or waiting. A session that just goes quiet stops the queue there, with a message after a minute.
 - A pull request that only waits for your approval counts as finished. The queue approves and merges nothing, and the session's own permissions stay as they are.
 - From 80% of the 5-hour limit or 90% of the week no new task starts until the reset. A task under way goes on.
-- "Next task" leaves the current one; "Stop the queue" lets it end by itself. Closing the session ends the queue after a minute.
+- "Next task" leaves the current one; "Stop the queue" lets it end by itself. Closing the session ends the queue.
+- While its session sleeps, a queue pauses. Opened within an hour, it goes on; after that the queue ends, also when the computer was off, so that nothing starts by itself days later.
 
 The rules are in `server/lib/queue.mjs`.
 

@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
 
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
+import { readPlace } from './place'
+import { pageKey, proof } from './proof'
 import { removeTask } from './tasks'
 import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
 
@@ -13,6 +15,7 @@ const PANE = 'robots'
 const FEW = 5
 const EVERY_MS = 3000
 const START_AGAIN_MS = 60_000
+const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another Windows account. Stop it, and yours starts by itself.'
 const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer.'
 
 const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
@@ -109,9 +112,28 @@ function keepLimits(windows: readonly SessionRateLimit[], at: number) {
   if (five || week) limits = { at, five, week }
 }
 
-/** Every POST to the dashboard server; it takes them only with this header, which a website can't send. */
+/** An answer without the proof that it comes from this account's own server. Nothing in it is used. */
+class NotOurs extends Error {}
+
+/** The key this account's server made; there is none before its first start. */
+async function readKey($: EngineInterface) {
+  return String(await $.fs.read((await readPlace($)).key)).trim()
+}
+
+/** Every call to the dashboard server. Both sides prove with the key that they belong to this account, and never send the key. */
+async function ask($: EngineInterface, method: 'GET' | 'POST', to: string, body = '', more: { timeoutMs?: number } = {}) {
+  const { href, pathname, search } = new URL(to, URL_), path = pathname + search // as it is sent: a ' becomes %27
+  const key = await readKey($), at = String(await $.clock.now()), nonce = crypto.randomUUID()
+  const got = await $.http.fetch(href, {
+    ...more, method, ...(method === 'POST' ? { body } : {}),
+    headers: { 'content-type': 'application/json', 'x-robots-at': at, 'x-robots-nonce': nonce, 'x-robots-proof': await proof(key, 'ask', method, path, at, nonce, body) },
+  })
+  if (got.headers['x-robots-proof'] !== (await proof(key, 'answer', nonce, String(got.status), got.text))) throw new NotOurs()
+  return got
+}
+
 function post($: EngineInterface, what: string, body: object = {}, more: { timeoutMs?: number } = {}) {
-  return $.http.fetch(`${URL_}/api/${what}`, { ...more, method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify(body) })
+  return ask($, 'POST', `/api/${what}`, JSON.stringify(body), more)
 }
 
 /** Starts the dashboard server without a window; a second one at the same time finds the port taken and ends. */
@@ -164,8 +186,9 @@ async function report($: EngineInterface) {
       await draw($, artOf(s))
       for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
     }
-  } catch {
-    if (seen) { // where nobody looks at the pane, nothing is started for it
+  } catch (err) {
+    if (err instanceof NotOurs) await update($, problemAtom, () => NOT_OURS)
+    else if (seen) { // where nobody looks at the pane, nothing is started for it
       try {
         await update($, problemAtom, () => (cantStart ? NO_NODE : 'Starting the dashboard server…'))
         await startServer($)
@@ -196,7 +219,7 @@ async function draw($: EngineInterface, s: Art) {
   if (fetching.has(key) || (await read($, artAtom))[key]) return
   fetching.add(key)
   try {
-    const { ok, text } = await $.http.fetch(`${URL_}/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
+    const { ok, text } = await ask($, 'GET', `/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
     if (ok) await update($, artAtom, art => ({ ...art, [key]: text }))
   } finally {
     fetching.delete(key)
@@ -215,7 +238,7 @@ async function openSession($: EngineInterface, s: RobotSession) {
 /** explorer.exe ends with code 1 even when it opened the page, so only a failed start counts. */
 async function openDashboard($: EngineInterface) {
   try {
-    await $.process.run(['explorer.exe', 'http://localhost:4600'])
+    await $.process.run(['explorer.exe', `http://localhost:4600/#${await pageKey(await readKey($))}`])
   } catch {
     $.ui.toast('Could not open the browser. The dashboard is at http://localhost:4600')
   }

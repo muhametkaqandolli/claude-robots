@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -15,7 +16,19 @@ import { Crew, nowOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
-import { createServer } from '../server.mjs';
+import { Guard, pageKey, proof, readKey } from '../lib/key.mjs';
+import { createServer as realServer } from '../server.mjs';
+
+const KEY = 'a1'.repeat(32), PAGE = { 'x-robots-page': pageKey(KEY) };
+const createServer = (o) => realServer({ key: KEY, ...o });
+/** Like the mod: a call marked with x-robots-mod gets its proof, and its answer is checked. */
+async function fetch(url, { headers: { 'x-robots-mod': mod, ...headers } = {}, ...init } = {}) {
+  if (!mod) return globalThis.fetch(url, { headers, ...init });
+  const { pathname, search } = new URL(url), at = String(Date.now()), nonce = crypto.randomUUID();
+  const r = await globalThis.fetch(url, { ...init, headers: { ...headers, 'x-robots-at': at, 'x-robots-nonce': nonce, 'x-robots-proof': proof(KEY, 'ask', init.method ?? 'GET', pathname + search, at, nonce, init.body ?? '') } });
+  if (r.status !== 403 && r.status !== 413) assert.equal(r.headers.get('x-robots-proof'), proof(KEY, 'answer', nonce, String(r.status), await r.clone().text()), 'the answer shows whose it is');
+  return r;
+}
 
 const NOW = new Date(2026, 11, 28, 15, 0).getTime(); // a Monday
 const HOUR = 3600e3, DAY = 24 * HOUR;
@@ -199,7 +212,7 @@ test('a click opens only a running session of the app, and only from the page it
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   const host = `127.0.0.1:${server.address().port}`;
-  const post = (id, origin) => new Promise((resolve, reject) => http.request(`http://${host}/api/open?id=${id}`, { method: 'POST', headers: origin ? { origin } : {} }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end());
+  const post = (id, origin) => new Promise((resolve, reject) => http.request(`http://${host}/api/open?id=${id}`, { method: 'POST', headers: { ...PAGE, ...(origin && { origin }) } }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end());
   assert.equal(await post('app', 'https://evil.example'), 403);
   assert.equal(await post('app'), 403);
   assert.equal(await post('terminal', `http://${host}`), 404);
@@ -242,9 +255,9 @@ test('the mod can report and open, a website cannot, and robots come as pictures
   const good = JSON.stringify({ session: 'app', waiting: ['Bash'], limits: null });
   assert.equal((await report(good, {})).status, 403);
   assert.equal((await report(good, { ...mod, origin: 'https://evil.example' })).status, 403);
-  assert.equal((await fetch(`${base}/api/report`, { method: 'OPTIONS' })).status, 405); // so no website gets to send the header
+  assert.equal((await fetch(`${base}/api/report`, { method: 'OPTIONS' })).status, 403); // so no website gets to send the header
   assert.equal((await report('{')).status, 400);
-  assert.equal((await report(' '.repeat(9000))).status, 400);
+  assert.equal((await report(' '.repeat(40_000))).status, 413);
   const r = await (await report(good)).json();
   assert.deepEqual([r.sessions[0].state, r.today, r.limits, r.alerts, r.sound], ['needs', 0, null, [], false]);
   const sound = (body, headers = mod) => fetch(`${base}/api/sound`, { method: 'POST', headers, body }).then((x) => x.status);
@@ -280,6 +293,51 @@ test('the sound switch changes the sound and no other setting', async (t) => {
   await fs.rm(file);
   assert.equal((await post('sound', { on: false })).status, 204, 'none yet: it is made');
   assert.deepEqual([JSON.parse(await fs.readFile(file, 'utf8')), await isOn()], [{ sound: false }, false]);
+});
+
+test('only this account is answered: every route wants its key, and a call counts once', async (t) => {
+  const { dir } = await setup({ 'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\x', startedAt: NOW, status: 'idle', hostSessionId: 'local_1' }) }, t), opened = [];
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, openInApp: (l) => opened.push(l), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`, body = JSON.stringify({ session: 'app', waiting: [] });
+  const call = async (key, { route = '/api/report', method = 'POST', at = Date.now(), nonce = crypto.randomUUID(), sent = body, asked = route, ...more } = {}) => {
+    const r = await globalThis.fetch(base + asked, { method, body: method === 'POST' ? sent : undefined, headers: { 'x-robots-at': String(at), 'x-robots-nonce': nonce, 'x-robots-proof': proof(key, 'ask', method, route, String(at), nonce, method === 'POST' ? body : ''), ...more } });
+    return [r.status, r.headers.get('x-robots-proof') !== null, (await r.text()).includes('sessions')];
+  };
+  const no = [403, false, false];
+  assert.deepEqual(await call(KEY), [200, true, true]);
+  assert.deepEqual(await call('b2'.repeat(32)), no, 'the key of another account');
+  assert.deepEqual([await call(KEY, { at: Date.now() - 31_000 }), await call(KEY, { at: Date.now() + 31_000 }), await call(KEY, { at: 'x' })], [no, no, no], 'too old, too new, no time');
+  assert.deepEqual([await call(KEY, { sent: body + ' ' }), await call(KEY, { asked: '/api/sound' }), await call(KEY, { origin: 'https://evil.example' })], [no, no, no], 'another body, another route, a website');
+  const nonce = crypto.randomUUID();
+  assert.deepEqual([await call(KEY, { nonce }), await call(KEY, { nonce })], [[200, true, true], no], 'the same call twice');
+  const get = async (route, headers) => (await globalThis.fetch(base + route, { headers })).status;
+  for (const route of ['/api/live', '/api/stats?days=7', '/api/anything']) assert.deepEqual([await get(route, {}), await get(route, { 'x-robots-page': 'x' }), await get(route, { 'x-robots-page': KEY })], [403, 403, 403], route);
+  assert.deepEqual([await get('/api/live', PAGE), await get('/api/stats?days=7', PAGE), await get('/', {}), await get('/app.js', {})], [200, 200, 200, 200], 'the page itself holds nothing of yours');
+  const page = async (route) => (await globalThis.fetch(base + route, { method: 'POST', body: '{"on":true}', headers: { ...PAGE, origin: base } })).status;
+  assert.deepEqual([await page('/api/sound'), await page('/api/start'), await page('/api/report')], [403, 403, 403], 'the page can look, not decide');
+  assert.deepEqual([(await globalThis.fetch(`${base}/api/open?id=app`, { method: 'POST', headers: { origin: base } })).status, opened.length], [403, 0]);
+  assert.deepEqual([await page('/api/open?id=app'), opened.length], [204, 1]);
+});
+
+test('the server makes the same proofs as the mod', () => { // the same numbers as in hooks/proof.test.ts
+  assert.equal(proof(KEY, 'ask', 'POST', '/api/start', '5', 'n', '{"name":"Čao \u2028 😀"}'), '989236f61db222fc4f739848eb209ed569887b67dcdf737203ed8aa3c19a7fbd');
+  assert.equal(pageKey(KEY), '49561223ca25794accc646a73aedbc432187937b6eb210b748503e639c3fe713');
+});
+
+test('the key is made once, only this account may read it, and a broken one is not replaced', async (t) => {
+  const { dir } = await setup({}, t), file = path.join(dir, 'robots', 'key');
+  const keys = await Promise.all([readKey(file), readKey(file), readKey(file)]);
+  assert.match(keys[0], /^[0-9a-f]{64}$/);
+  assert.deepEqual([new Set(keys).size, await readKey(file), await fs.readdir(path.dirname(file))], [1, keys[0], ['key']]);
+  if (process.platform === 'win32') {
+    const who = execFileSync('icacls.exe', [file], { encoding: 'utf8' }).replace(file, '').split('\n').filter((l) => /:\(/.test(l));
+    assert.deepEqual([who.length, who[0].toLowerCase().includes(os.userInfo().username.toLowerCase())], [1, true], who.join());
+  }
+  await fs.writeFile(file, 'short');
+  await assert.rejects(readKey(file), /holds no key/);
+  assert.throws(() => new Guard(undefined), /needs its key/);
+  assert.throws(() => new Guard('short'), /needs its key/);
 });
 
 test('steps follow both plan tools, and the newest unfinished plan shows', () => {
@@ -435,7 +493,7 @@ test('a task is given, started and handed to its session once; subagents show un
   const r = await report();
   assert.deepEqual([r.sessions[0].name, r.tasks[0].robot, r.prompt, r.sessions[0].helpers.map((h) => `${h.type}: ${h.task}`)], ['Memi', 'local_1', null, ['reviewer: Check']]);
   assert.equal(await post('start', { task: 7 }), 204);
-  const nowIs = async () => (await (await fetch(`http://127.0.0.1:${server.address().port}/api/live`)).json()).tasks[0].now;
+  const nowIs = async () => (await (await fetch(`http://127.0.0.1:${server.address().port}/api/live`, { headers: PAGE })).json()).tasks[0].now;
   assert.equal(await nowIs(), 'sent');
   const got = await report();
   assert.match(got.prompt, /task #7 of the web-shop board: Fix it/);
@@ -743,12 +801,12 @@ test('the server answers only this computer, only reads, and refuses wrong input
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
   await logs.scan();
-  const get = (p, opts = {}) => new Promise((resolve, reject) => http.request({ port: server.address().port, host: '127.0.0.1', path: p, ...opts }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ code: res.statusCode, body: b })); }).on('error', reject).end());
+  const get = (p, opts = {}) => new Promise((resolve, reject) => http.request({ port: server.address().port, host: '127.0.0.1', path: p, ...opts, headers: { ...PAGE, ...opts.headers } }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ code: res.statusCode, body: b })); }).on('error', reject).end());
   assert.equal((await get('/')).code, 200);
   assert.equal(JSON.parse((await get('/api/stats?days=7')).body).totals.today.output, 100);
   assert.equal((await get('/api/stats?days=abc')).code, 400);
   assert.equal((await get('/api/stats?days=-1')).code, 400);
   assert.equal((await get('/../server.mjs')).code, 404);
   assert.equal((await get('/', { headers: { host: 'evil.example' } })).code, 403);
-  assert.equal((await get('/api/live', { method: 'POST', headers: { 'x-robots-mod': '1' } })).code, 405);
+  assert.equal((await get('/api/live', { method: 'POST' })).code, 403);
 });

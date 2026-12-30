@@ -29,12 +29,14 @@ let platform = 'windows'
 /** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
 const KEY = 'a1'.repeat(32)
 
-let calls = 0
-/** Waits for the calls under way, which make their proofs in real time: until none came for a while. */
+let begun = 0, open = 0 // calls to the server: each begins when the mod reads the key
+/** Waits until no call is under way. They make their proofs in real time, which no mocked clock moves on; the last bit is for what the mod does with the answer. */
 async function settled() {
-  for (let quiet = 0, seen = calls; quiet < 150; quiet++) {
+  let seen = begun, quiet = 0, since = performance.now()
+  while (open > 0 || quiet < 150 || performance.now() - since < 25) {
     await crypto.subtle.digest('SHA-256', new Uint8Array(1))
-    if (calls !== seen) [quiet, seen] = [0, calls]
+    quiet++
+    if (begun !== seen || open > 0) [seen, quiet, since] = [begun, 0, performance.now()]
   }
 }
 
@@ -49,6 +51,7 @@ async function mount($: any, what: any) {
 }
 
 function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
+  open = 0
   const { advance } = mock.clock(on)
   const clock = { advance: async (ms: number) => { await advance(ms); await settled() } }
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
@@ -72,13 +75,21 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
       return sent.readBoard()
     }
     if (sent.key === null) throw new Error('ENOENT')
+    if (sent.key) [begun, open] = [begun + 1, open + 1]
     return { value: sent.key + '\n' }
   })
   let first = '' // an answer from before, for a server that repeats it
   on('http.fetch', async (_: any, e: any) => {
+    const asksWho = e.url.endsWith('/api/hello')
+    try {
+      return await answer(e)
+    } finally {
+      if (!asksWho || !isUp() || sent.server !== 'ours') open-- // after a good hello comes the call itself
+    }
+  })
+  const answer = async (e: any) => {
     if (!isUp()) throw new Error('refused')
     const h = e.init.headers
-    calls++
     sent.asked.push(e.url.slice('http://127.0.0.1:4600'.length))
     expect(h['x-robots-proof']).toBe(await proof(KEY, 'ask', e.init.method, e.url.slice('http://127.0.0.1:4600'.length), h['x-robots-at'], h['x-robots-nonce'], e.init.body ?? ''))
     expect(JSON.stringify(e)).not.toContain(KEY)
@@ -95,7 +106,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     sent.opened.push(e.url)
     if (sent.refuse && e.url.endsWith('/api/sound')) return reply("Can't read settings.json", 409)
     return reply('', 204)
-  })
+  }
   return { clock, sent }
 }
 const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

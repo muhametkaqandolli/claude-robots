@@ -15,6 +15,9 @@ const PANE = 'tasks'
 /** Where the board's file is; known from the session's start on. */
 let place: Place | null = null
 const DONE_SHOWN = 6
+/** How often a change is tried again when another session was quicker, or the file is half written. */
+const TRIES = 20
+const AGAIN_MS = 50
 
 const tasksAtom = atom({ plugin: 'robots', key: 'tasks' } as const, [])
 const projectAtom = atom({ plugin: 'robots', key: 'boardProject' } as const, null)
@@ -123,7 +126,8 @@ const asStatus = (v: unknown) => (STATUSES.includes(v as BoardStatus) ? (v as Bo
 const asKind = (v: unknown) => (KINDS.includes(v as BoardKind) ? (v as BoardKind) : undefined)
 const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, Math.max(1, n - 1)).join('') + '…')
 
-let lastMtime = 0
+/** The version of the board's file that the pane shows. */
+let shownVersion: number | undefined
 let writing: Promise<unknown> = Promise.resolve()
 let ticker: { cancel: () => void } | undefined
 let busy = false
@@ -137,12 +141,25 @@ async function boardFile($: EngineInterface) {
   return place.board
 }
 
-async function readFile($: EngineInterface): Promise<BoardTask[]> {
+/** The board and the version it was read at: asked before reading, so that a write in between counts as newer. */
+async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; version: number }> {
   const FILE = await boardFile($)
-  if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]))
-  const text = String(await $.fs.read(FILE))
-  lastMtime = (await $.fs.stat(FILE)).mtimeMs
-  return parseBoard(text)
+  if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
+  for (let n = 1; ; n++) {
+    const { version } = await $.fs.stat(FILE)
+    if (version === undefined) throw new Error('the board has no version to write against')
+    const text = String(await $.fs.read(FILE))
+    try {
+      return { tasks: parseBoard(text), version }
+    } catch (err) { // another session is writing it
+      if (n === TRIES) throw err
+      await $.clock.sleep(AGAIN_MS)
+    }
+  }
+}
+
+async function readFile($: EngineInterface): Promise<BoardTask[]> {
+  return (await load($)).tasks
 }
 
 /** The project the pane shows, that project's tasks, and the projects to switch between. */
@@ -183,15 +200,22 @@ async function show($: EngineInterface, next: BoardTask[], quiet = false) {
   kick($)
 }
 
-/** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time. */
+/** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time.
+ *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once. */
 function mutate($: EngineInterface, fn: (tasks: BoardTask[]) => BoardTask[]): Promise<BoardTask[]> {
   const run = writing.then(async () => {
     const FILE = await boardFile($)
-    const next = fn(await readFile($))
-    await $.fs.write(FILE, serialize(next))
-    lastMtime = (await $.fs.stat(FILE)).mtimeMs
-    await show($, next)
-    return next
+    for (let n = 1; n <= TRIES; n++) {
+      if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS) // several at once: not all in step again
+      const { tasks, version } = await load($)
+      const next = fn(tasks)
+      const written = await $.fs.write(FILE, serialize(next), { ifVersion: version })
+      if (!written.isSet) continue
+      shownVersion = written.version
+      await show($, next)
+      return next
+    }
+    throw new Error('other sessions keep changing the board')
   })
   writing = run.catch(() => undefined)
   return run
@@ -204,11 +228,10 @@ export async function removeTask($: EngineInterface, num: number) {
 
 async function poll($: EngineInterface) {
   try {
-    const FILE = await boardFile($)
-    const stat = await $.fs.stat(FILE)
-    if (stat.mtimeMs === lastMtime) return
-    lastMtime = stat.mtimeMs
-    await show($, parseBoard(String(await $.fs.read(FILE))))
+    if ((await $.fs.stat(await boardFile($))).version === shownVersion) return
+    const { tasks, version } = await load($)
+    shownVersion = version
+    await show($, tasks)
   } catch {
     // a half-written or missing file: the next poll tries again
   }
@@ -287,7 +310,9 @@ export async function start($: EngineInterface) {
     place = await readPlace($)
     const home = homeProject(await $.session.root(), place.projects) ?? null
     await update($, homeAtom, () => home)
-    await show($, await readFile($), true)
+    const { tasks, version } = await load($)
+    shownVersion = version
+    await show($, tasks, true)
   } catch (err) {
     $.ui.toast(`robots: could not read the task board: ${String(err)}`)
   }

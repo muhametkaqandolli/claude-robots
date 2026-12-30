@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { proof } from './proof'
+
 const PANE = { plugin: 'robots', component: 'Pane', requestId: 'robots', props: { title: 'Robots', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
 const one = { id: 'me', reload: [], context: null, queue: null, key: 'local_me', name: 'mod-developer', asleep: false, helpers: [{ id: 'h1', type: 'reviewer', task: 'Check the diff', doing: 'Read x' }], title: 'Build the mod', project: 'web-shop', state: 'working', doing: 'Run the tests', link: 'claude://a', step: { at: 3, of: 5, name: 'Build it', blocked: null } }
 const VIEW = {
@@ -25,12 +27,37 @@ const LIMITS = [{ kind: 'five_hour', percentUsed: 12.4, resetsAt: '2026-12-29T00
 let platform = 'windows'
 
 /** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
+const KEY = 'a1'.repeat(32)
+
+let begun = 0, open = 0 // calls to the server: each begins when the mod reads the key
+/** Waits until no call is under way. They make their proofs in real time, which no mocked clock moves on; the last bit is for what the mod does with the answer. */
+async function settled() {
+  let seen = begun, quiet = 0, since = performance.now()
+  while (open > 0 || quiet < 150 || performance.now() - since < 25) {
+    await crypto.subtle.digest('SHA-256', new Uint8Array(1))
+    quiet++
+    if (begun !== seen || open > 0) [seen, quiet, since] = [begun, 0, performance.now()]
+  }
+}
+
+/** A pane whose presses are over once the call they make has its proof, which takes a moment. */
+async function mount($: any, what: any) {
+  const ui = await $.ui.mount(what)
+  const after = async (done: Promise<unknown>) => {
+    await done
+    await settled()
+  }
+  return { find: (q: any) => ui.find(q), press: (q: any) => after(ui.press(q)), input: (q: any) => after(ui.input(q)), select: (q: any) => after(ui.select(q)), unmount: () => after(ui.unmount()) }
+}
+
 function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
-  const clock = mock.clock(on)
+  open = 0
+  const { advance } = mock.clock(on)
+  const clock = { advance: async (ms: number) => { await advance(ms); await settled() } }
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown) }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -42,16 +69,44 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
-  on('http.fetch', (_: any, e: any) => {
+  on('fs.read', (_: any, e: any) => {
+    if (!/\.claude\/robots\/key$/.test(e.path.replace(/\\/g, '/'))) {
+      if (!sent.readBoard || e.path.endsWith('settings.json')) throw new Error('ENOENT')
+      return sent.readBoard()
+    }
+    if (sent.key === null) throw new Error('ENOENT')
+    if (sent.key) [begun, open] = [begun + 1, open + 1]
+    return { value: sent.key + '\n' }
+  })
+  let first = '' // an answer from before, for a server that repeats it
+  on('http.fetch', async (_: any, e: any) => {
+    const asksWho = e.url.endsWith('/api/hello')
+    try {
+      return await answer(e)
+    } finally {
+      if (!asksWho || !isUp() || sent.server !== 'ours') open-- // after a good hello comes the call itself
+    }
+  })
+  const answer = async (e: any) => {
     if (!isUp()) throw new Error('refused')
-    const reply = (text: string, status = 200) => ({ value: { status, ok: status < 300, headers: {}, text } })
-    if (e.url.endsWith('/api/report')) { sent.reports.push({ ...JSON.parse(e.init.body), mod: e.init.headers['x-robots-mod'] }); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
+    const h = e.init.headers
+    sent.asked.push(e.url.slice('http://127.0.0.1:4600'.length))
+    expect(h['x-robots-proof']).toBe(await proof(KEY, 'ask', e.init.method, e.url.slice('http://127.0.0.1:4600'.length), h['x-robots-at'], h['x-robots-nonce'], e.init.body ?? ''))
+    expect(JSON.stringify(e)).not.toContain(KEY)
+    const reply = async (text: string, status = 200) => {
+      const right = await proof(sent.server === 'other' ? 'b2'.repeat(32) : KEY, 'answer', h['x-robots-nonce'], String(status), text)
+      if (sent.server === 'ours') first ||= right
+      return { value: { status, ok: status < 300, headers: sent.server === 'older' ? {} : { 'x-robots-proof': sent.server === 'repeats' ? first : right }, text } }
+    }
+    if (e.url.endsWith('/api/hello')) return reply('')
+    if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
+    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)
     if (sent.refuse && e.url.endsWith('/api/sound')) return reply("Can't read settings.json", 409)
     return reply('', 204)
-  })
+  }
   return { clock, sent }
 }
 const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -61,7 +116,7 @@ test('on another system the pane says it needs Windows, and starts nothing', asy
   for (const system of ['macos', 'linux', 'wsl']) {
     platform = system
     await start($)
-    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const ui = await mount($, { ...PANE, surface: 'desktop' })
     await clock.advance(9000)
     expect(await ui.find({ type: 'Text', text: /works on Windows only/ })).toBeDefined()
     expect(sent.runs.length).toBe(0)
@@ -74,7 +129,7 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
   const { clock, sent } = world(on)
   await start($)
   for (const surface of ['desktop', 'terminal'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
+    const ui = await mount($, { ...PANE, surface })
     await clock.advance(3000)
     await clock.advance(3000)
     expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
@@ -100,14 +155,13 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
     expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/open?id=other')
     await ui.unmount()
   }
-  expect(sent.reports[0].mod).toBe('1')
   expect(sent.reports[0].limits.five.pct).toBe(12.4)
 })
 
 test('a robot gets a name, shows its helpers, and stays when it sleeps', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: 'reviewer: Check the diff' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Sleeper/ })).toBeDefined()
@@ -121,7 +175,7 @@ test('a robot gets a name, shows its helpers, and stays when it sleeps', async (
 test('to-dos open per project, are given to a robot, and start there', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ key: 'give:2' })).toBeUndefined() // closed at first
   await ui.press({ key: 'p:web-shop' })
@@ -147,7 +201,7 @@ test('a given to-do leaves the list, and Take back is on its robot unless that w
   const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
     tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, status: t.num === 1 ? status : 'todo', robot: t.num === 1 ? robot : null, now: t.num === 1 ? now : 'todo' })) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Button', text: 'web-shop 1' })).toBeDefined() // counts only what is left to give
   await ui.press({ key: 'p:web-shop' })
@@ -175,7 +229,7 @@ test('a started to-do says what its robot does, and Start is gone meanwhile', as
   const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
     tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, robot: 'local_other', now: t.num === 1 ? now : 'todo' })) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   for (const [state, says, canStart] of [[undefined, 'To do', true], ['sent', 'Starting…', false], ['working', 'Working on it', false], ['needs', 'Needs you', false], ['paused', 'Stopped, your turn', true], ['failed', 'Stopped on an error', true], ['doing', 'In progress', true]] as const) {
     now = state
     await clock.advance(6000)
@@ -190,7 +244,7 @@ test('a to-do says why its robot stopped, and points to the session instead of C
   const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v,
     tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, robot: 'local_other', now: t.num === 1 ? now : 'todo', why: t.num === 1 ? why : null })) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   for (const [state, reason, says] of [['waiting', 'the macOS check', 'Waiting'], ['asks', 'Which colour?', 'Needs your answer'], ['finished', null, 'Finished, have a look']] as const) {
     now = state; why = reason
     await clock.advance(6000)
@@ -206,17 +260,18 @@ test('a to-do says why its robot stopped, and points to the session instead of C
 test('a to-do shows its labels and goes off the board only after a second press', async ($, on) => {
   const board = { version: 1, tasks: [{ id: 'a', num: 1, title: 'Task 1' }, { id: 'b', num: 2, title: 'Task 2' }] }
   const written: string[] = []
-  on('fs.read', async () => {
+  const readBoard = async () => {
     const value = written.at(-1) ?? JSON.stringify(board)
     for (let i = 0; i < 200; i++) await null // slow enough that two changes at once would both read the old board
     return { value }
-  })
+  }
   on('fs.write', (_: any, e: any) => { if (e.ifVersion !== written.length + 1) return { value: { isSet: false, version: written.length + 1 } }; written.push(e.text ?? e.content ?? e.data); return { value: { isSet: true, version: written.length + 1 } } })
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: written.length, version: written.length + 1, isLink: false } }))
   let now = 'todo'
-  const { clock } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, now: t.num === 1 ? now : t.status, priority: t.num === 1 ? 'high' : null, impact: t.num === 1 ? 'low' : null })) }))
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, tasks: v.tasks.filter((t: any) => t.num < 3).map((t: any) => ({ ...t, now: t.num === 1 ? now : t.status, priority: t.num === 1 ? 'high' : null, impact: t.num === 1 ? 'low' : null })) }))
+  sent.readBoard = readBoard
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: 'High priority' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Low impact' })).toBeDefined()
@@ -244,7 +299,7 @@ test('a robot that waits for something else does not say it is your turn', async
   let waits = true
   const { clock } = world(on, undefined, undefined, undefined, undefined, v => ({ ...v, sessions: v.sessions.slice(0, 1).map((s: any) => ({ ...s, state: 'done', waits, doing: 'Waiting. Nothing for you to do' })) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: 'Waiting' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Done, your turn' })).toBeUndefined()
@@ -258,7 +313,7 @@ test('Review asks what to look for, and only a free robot of a project has it', 
   let state = 'resting', project = 'web-shop'
   const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, sessions: v.sessions.map((s: any) => (s.id === 'me' ? { ...s, state, project } : s)) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'review:local_me' })
   for (const name of ['Bugs & security', 'Speed & simpler code', 'Design & features', 'Everything']) expect(await ui.find({ type: 'Button', text: name })).toBeDefined()
@@ -277,7 +332,7 @@ test('an outdated session is named, and typing /reload-plugins is remembered', a
   const { clock, sent } = world(on)
   on('command.run', () => ({ text: 'Reloaded' }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: '1 of 3 sessions need /reload-plugins' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Type /reload-plugins there: tasks-mod, robots changed' })).toBeDefined()
@@ -291,7 +346,7 @@ test('an outdated session is named, and typing /reload-plugins is remembered', a
 test('resting robots take one line until you open them', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: /^Asleep · 1 to-do$/ })).toBeDefined()
   expect(await ui.find({ key: 'm:9' })).toBeUndefined()
@@ -308,7 +363,7 @@ test('resting robots take one line until you open them', async ($, on) => {
 test('the context shows where it is known, and this session tells its own', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(sent.reports[0].context).toBe(41)
   expect(await ui.find({ type: 'Text', text: '82%' })).toBeDefined()
@@ -319,7 +374,7 @@ test('the context shows where it is known, and this session tells its own', asyn
 for (const pct of [79.9, 80]) test(`Start at ${pct}% of the 5 hours`, async ($, on) => {
   const { clock, sent } = world(on, () => true, () => [], () => null, pct)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'go:1' })
   if (pct >= 80) {
@@ -340,7 +395,7 @@ test('a robot with several to-dos runs them as a queue', async ($, on) => {
     tasks: v.tasks.map((t: any) => (t.num < 4 ? { ...t, robot: 'local_other' } : t)),
     sessions: v.sessions.map((s: any) => (s.id === 'other' ? { ...s, state: 'resting', queue } : s)) }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'more:local_other' })
   await ui.press({ key: 'run:local_other' })
@@ -373,7 +428,7 @@ test('the session tells the queue how its task ended', async ($, on) => {
 test('a session closes after a second press, and a refusal keeps its robot', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'more:local_zz' })
   await ui.press({ key: 'more:term' })
@@ -397,7 +452,7 @@ test('a session closes after a second press, and a refusal keeps its robot', asy
 test('without a projects folder a new session still opens with the folder picker', async ($, on) => {
   const { clock, sent } = world(on, undefined, undefined, undefined, undefined, v => ({ ...v, folders: [] }))
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'new' })
   await ui.select({ key: 'folder', value: 'elsewhere' })
@@ -408,7 +463,7 @@ test('without a projects folder a new session still opens with the folder picker
 test('a new session opens in a picked project, or with the folder picker', async ($, on) => {
   const { clock, sent } = world(on)
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(await ui.find({ key: 'folder' })).toBeUndefined()
   await ui.press({ key: 'new' })
@@ -443,7 +498,7 @@ test('a started task becomes a prompt here, once', async ($, on) => {
 test('an alert shows once, not for this session and not for what happened before', async ($, on) => {
   let alerts: any[] = [{ id: 5, kind: 'done', session: 'other', text: 'old' }]
   const { clock, sent } = world(on, () => true, () => alerts)
-  on('fs.read', () => ({ value: '[]' }))
+  sent.readBoard = () => ({ value: '[]' })
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 2, mtimeMs: 1, version: 1, isLink: false } }))
   await start($)
   await clock.advance(3000)
@@ -495,7 +550,7 @@ test('a computer without Node is told so, until the server starts', async ($, on
   const { clock, sent } = world(on, () => isUp)
   sent.exitCode = 1
   await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(30_000)
   expect(sent.runs.length).toBe(1)
   expect(await ui.find({ type: 'Text', text: /It needs Node 20 or newer/ })).toBeDefined()
@@ -509,13 +564,63 @@ test('a computer without Node is told so, until the server starts', async ($, on
   await ui.unmount()
 })
 
+test('only its own server is believed: no prompt, no robots from another one', async ($, on) => {
+  const { clock, sent } = world(on, () => true, () => [], () => 'Do something else')
+  sent.server = 'other'
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  for (const server of ['other', 'older'] as const) {
+    sent.server = server
+    await clock.advance(9000)
+    expect(await ui.find({ type: 'Text', text: /^Something else answers on port 4600/ })).toBeDefined()
+  }
+  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeUndefined()
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__queue_task', outcome: 'finished' } as any))).toContain('does not answer')
+  expect([sent.prompts, sent.runs, sent.reports, [...new Set(sent.asked)]]).toEqual([[], [], [], ['/api/hello']]) // it is told nothing
+  sent.key = '' // which anybody can know
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /holds no key/ })).toBeDefined()
+  expect(sent.reports).toEqual([])
+  sent.key = KEY
+  sent.server = 'ours'
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  await settled()
+  const heard = sent.prompts.length
+  expect(heard).toBeGreaterThan(0)
+  await ui.press({ key: 'page' })
+  expect(sent.runs.at(-1)).toEqual(['explorer.exe', `http://127.0.0.1:4600/#${'cd'.repeat(32)}`])
+  const told = sent.reports.length
+  sent.server = 'repeats' // an answer it saw earlier
+  await clock.advance(9000)
+  expect([sent.prompts.length, sent.reports.length]).toEqual([heard, told])
+  const ran = sent.runs.length
+  await ui.press({ key: 'page' })
+  expect(sent.toasts.pop()).toMatch(/^Something else answers on port 4600/)
+  expect(sent.runs).toHaveLength(ran) // no browser, so nobody gets the page's key
+  await ui.unmount()
+})
+
+test('without a key yet the server is started, which makes one', async ($, on) => {
+  const { clock, sent } = world(on)
+  sent.key = null
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(9000)
+  expect([sent.runs.length, sent.reports.length]).toEqual([1, 0])
+  sent.key = KEY
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a stopped server is started once a minute, and only when the pane is drawn', async ($, on) => {
   let isUp = false
   const { clock, sent } = world(on, () => isUp)
   await start($)
   await clock.advance(9000)
   expect(sent.runs.length).toBe(0)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(30_000)
   expect(sent.runs.length).toBe(1)
   expect(sent.runs[0]!.join(' ')).toMatch(/server\.mjs/)

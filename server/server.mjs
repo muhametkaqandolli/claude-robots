@@ -12,6 +12,7 @@ import { Alerts } from './lib/alerts.mjs';
 import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './lib/crew.mjs';
 import { readPlace } from './lib/place.mjs';
 import { Prs } from './lib/prs.mjs';
+import { Guard, pageOf, readKey } from './lib/key.mjs';
 import { finish, newQueue, outcome, queuePrompt, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
@@ -26,22 +27,25 @@ const SCAN_MS = 2000;
 // Not explorer.exe: it splits a link at "=" and opens the Documents folder instead.
 const openLink = (link) => spawn('rundll32.exe', ['url.dll,FileProtocolHandler', link], { stdio: 'ignore' }).on('error', (e) => console.error('Opening the session failed:', e.message));
 
-/** The body of a small JSON request; null when it isn't one. */
-async function json(req) {
-  let text = '';
-  for await (const part of req) if ((text += part).length > 8192) return null;
-  try { return JSON.parse(text); } catch { return null; }
+/** The body of a small request; null when it is too long. */
+async function bodyOf(req) {
+  const parts = [];
+  let size = 0;
+  for await (const part of req) { if ((size += part.length) > 32_768) return null; parts.push(part); }
+  return Buffer.concat(parts).toString('utf8');
 }
 
 // One short Windows sound, played here so that it is heard once and not once per session.
 const SOUNDS = { needs: 'Windows Notify System Generic', failed: 'Windows Notify System Generic', limit: 'Windows Notify System Generic', done: 'Windows Notify Calendar' };
 const playSound = (kind) => spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${SOUNDS[kind]}.wav").PlaySync()`], { stdio: 'ignore', windowsHide: true }).on('error', (e) => console.error('The sound failed:', e.message));
 
-export function createServer({ claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
+/** `key`: what readKey() gives. */
+export function createServer({ key: secret, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
   const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir });
   const reports = new Reports(), alerts = new Alerts();
   const crew = new Crew({ file: crewFile, board });
   const plugins = new Plugins(claudeDir);
+  const guard = new Guard(secret);
   const settings = { sound: false };
   const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { settings.sound = JSON.parse(t).sound === true; }).catch(() => {}) // none yet: quiet
     .then(() => crew.load());
@@ -83,23 +87,28 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
   const newSession = (folder, text) => openInApp(!folder ? 'claude://code/new' : `claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
   let today = { at: 0 }, lastAsked = Date.now();
   const server = http.createServer(async (req, res) => {
-    const send = (code, type, body) => {
-      res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    let who = null, body = '';
+    const send = (code, type, answer) => {
+      res.writeHead(code, { ...(who === 'mod' && { 'X-Robots-Proof': guard.answer(req.headers['x-robots-nonce'], code, answer ?? '') }), 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'" });
-      res.end(body);
+      res.end(answer);
     };
+    const json = () => { try { return JSON.parse(body); } catch { return null; } };
     try {
       await loaded;
       // by name too, so that a website can't reach it through its own domain
       if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || '')) return send(403, 'text/plain', 'Only on this computer.');
-      lastAsked = Date.now();
       const url = new URL(req.url, 'http://localhost');
       const live = async () => { const limits = reports.limits(); return { ready: logs.ready, ...(await state()), limits, tight: tightLimit(limits) }; };
-      // A website can't send this header here: the browser would first ask with OPTIONS, which is refused below.
-      const fromMod = req.headers['x-robots-mod'] === '1' && !req.headers.origin;
-      if (req.method === 'POST' && url.pathname !== '/api/open' && !fromMod) return send(403, 'text/plain', 'Only from the robots mod.'); // every route below; /api/open checks for itself, as the page may use it
+      if (req.method === 'POST') body = await bodyOf(req);
+      if (body === null) return send(413, 'text/plain', 'Too long.');
+      who = guard.who(req, body);
+      if (who) lastAsked = Date.now();
+      // Every route that tells or does something is only for this account's own mod, and some for its dashboard page.
+      const forPage = url.pathname === '/api/open' ? req.headers.origin === `http://${req.headers.host}` : req.method === 'GET';
+      if ((req.method === 'POST' || url.pathname.startsWith('/api/')) && who !== 'mod' && !(who === 'page' && forPage)) return send(403, 'text/plain', 'Only from the robots mod or its dashboard page.');
       if (req.method === 'POST' && url.pathname === '/api/report') {
-        const said = await json(req);
+        const said = json();
         if (!reports.take(said)) return send(400, 'text/plain', 'Not a report.');
         if (Date.now() - today.at > 10_000) today = { at: Date.now(), output: stats(logs, { days: 1 }).totals.today.output };
         const prompt = crew.collect(said.session), key = prompt && (await running()).find((s) => s.id === said.session)?.key;
@@ -107,7 +116,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt }));
       }
       if (req.method === 'POST' && ['/api/name', '/api/assign', '/api/start'].includes(url.pathname)) {
-        const { robot: key, name, task: num } = (await json(req)) ?? {};
+        const { robot: key, name, task: num } = json() ?? {};
         const sessions = await running(), robot = sessions.find((s) => s.key === key), task = (await tasksFor(sessions)).find((t) => t.num === num);
         if (url.pathname === '/api/name') {
           if (!robot || typeof name !== 'string') return send(400, 'text/plain', 'Needs a robot and a name.');
@@ -126,7 +135,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/review') {
-        const { robot: key, angle } = (await json(req)) ?? {}, robot = (await running()).find((s) => s.key === key);
+        const { robot: key, angle } = json() ?? {}, robot = (await running()).find((s) => s.key === key);
         if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
         if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
         if (robot.state === 'working' || robot.state === 'needs' || crew.queues.has(key)) return send(409, 'text/plain', 'It is busy. Try again when it is done.');
@@ -134,7 +143,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/queue') {
-        const { robot: key, action } = (await json(req)) ?? {}, q = crew.queues.get(key);
+        const { robot: key, action } = json() ?? {}, q = crew.queues.get(key);
         if (action === 'run') {
           const sessions = await running(), robot = sessions.find((s) => s.key === key);
           if (!robot || robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
@@ -147,7 +156,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/outcome') { // the session's own word, through its mod's tool
-        const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = (await json(req)) ?? {}; // `finished`: from a session that has not reloaded the mod yet
+        const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = json() ?? {}; // `finished`: from a session that has not reloaded the mod yet
         if (!OUTCOMES.includes(how) || (note != null && typeof note !== 'string')) return send(400, 'text/plain', `outcome must be one of ${OUTCOMES.join(', ')}`);
         const sessions = await running(), s = sessions.find((x) => x.id === session), why = note?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
         if (s && outcome(crew.queues.get(s.key), { how, note: why })) {
@@ -160,7 +169,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'text/plain', `Noted: the Robots pane shows it on task #${its.num}. End your turn now.`);
       }
       if (req.method === 'POST' && url.pathname === '/api/new') {
-        const folder = (await json(req))?.folder;
+        const folder = json()?.folder;
         if (folder === '') { newSession(); return send(204, 'text/plain'); } // the app's own folder picker
         // only a folder on this computer's own drives
         const there = typeof folder === 'string' && /^[a-z]:[\\/]/i.test(folder) && await fs.stat(folder).then((s) => s.isDirectory(), () => false);
@@ -169,7 +178,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/project') {
-        const { name, brief } = (await json(req)) ?? {};
+        const { name, brief } = json() ?? {};
         const clean = typeof name === 'string' ? name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
         if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean) || (brief != null && typeof brief !== 'string')) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
         const folder = `${projectsDir}/${clean}`;
@@ -180,7 +189,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'text/plain', folder);
       }
       if (req.method === 'POST' && url.pathname === '/api/sound') {
-        const on = (await json(req))?.on;
+        const on = json()?.on;
         if (typeof on !== 'boolean') return send(400, 'text/plain', 'on must be true or false');
         // read again: the file is yours to edit, and what it says now stays, but for the sound
         const now = await fs.readFile(settingsFile, 'utf8').then(JSON.parse).catch((e) => (e.code === 'ENOENT' ? {} : null));
@@ -192,13 +201,14 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/open') {
-        if (!fromMod && req.headers.origin !== `http://${req.headers.host}`) return send(403, 'text/plain', 'Only from the dashboard itself.');
         const s = (await running()).find((x) => x.id === url.searchParams.get('id')); // never a link the caller made up
         if (!s?.link) return send(404, 'text/plain', 'This session is not open in the Claude app.');
         openInApp(s.link);
         return send(204, 'text/plain');
       }
       if (req.method !== 'GET') return send(405, 'text/plain', 'Not possible.');
+      if (url.pathname === '/api/hello') return send(200, 'text/plain', ''); // the mod asks who is there before it tells anything
+      if (url.pathname === '/api/page') return send(200, 'text/plain', guard.page);
       if (url.pathname === '/api/live') return send(200, 'application/json', JSON.stringify(await live()));
       if (url.pathname === '/api/stats') {
         const days = Number(url.searchParams.get('days') ?? 30);
@@ -229,22 +239,24 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
     if (settings.sound && fresh.length) play((fresh.find((a) => a.kind !== 'done') ?? fresh[0]).kind);
   };
   const loop = async () => { let wait = SCAN_MS; try { await loaded; await logs.scan(Date.now(), (await openSessions(sessionsDir)).map((s) => s.sessionId)); await watch(); if (!logs.ready) wait = 0; } catch (e) { console.error('Reading the logs failed:', e.message); } if (server.listening) timer = setTimeout(loop, wait); }; // closed meanwhile: it ends
-  server.on('listening', loop);
+  server.on('listening', () => { guard.opens(); loop(); });
   server.on('close', () => clearTimeout(timer));
-  return { server, logs, idleFor: () => Date.now() - lastAsked };
+  return { server, logs, page: guard.page, idleFor: () => Date.now() - lastAsked };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
-  const url = `http://localhost:${port}`;
-  const open = () => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [url], { stdio: 'ignore' }); };
-  const { server, idleFor } = createServer(readPlace());
-  server.on('error', (e) => {
+  const place = readPlace(), key = await readKey(place.key);
+  const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen
+  const open = (page) => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [`${url}/#${page}`], { stdio: 'ignore' }); };
+  const { server, idleFor, page } = createServer({ ...place, key });
+  server.on('error', async (e) => {
     if (e.code !== 'EADDRINUSE') throw e;
-    console.log(`Something already runs on port ${port}, probably this dashboard: ${url}`);
-    open();
+    const its = await pageOf(url, key).catch(() => null);
+    console.log(its ? `This dashboard runs already: ${url}` : `Port ${port} is taken by something else: an older version of this server, another program or another account's dashboard. Stop it first.`);
+    if (its) open(its);
   });
-  server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(); });
+  server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(page); });
   const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0;
   if (minutes > 0) setInterval(() => { if (idleFor() > minutes * 60_000) process.exit(0); }, 30_000).unref(); // unref: one that found the port taken ends at once; for a server the mod started: nobody looks any more
 }

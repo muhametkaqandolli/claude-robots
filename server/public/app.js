@@ -8,6 +8,11 @@ const short = (n) => (n < 10_000 ? full(n) : new Intl.NumberFormat('en', { notat
 const date = (d, opts = { day: 'numeric', month: 'short' }) => new Date(d + 'T12:00').toLocaleDateString('en-GB', opts);
 const modelName = (m) => m?.replace(/^claude-/, '').replace(/-\d{8}$/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1').replace(/^./, (c) => c.toUpperCase());
 
+// ---- the page's key, from the link the Robots pane opens: it shows whose dashboard this is, until the server stops
+
+if (/^#[0-9a-f]{64}$/.test(location.hash)) { localStorage.setItem('key', location.hash.slice(1)); history.replaceState(null, '', '/'); }
+const ask = (url, more) => fetch(url, { ...more, headers: { 'x-robots-page': localStorage.getItem('key') ?? '' } });
+
 // ---- choices, remembered on this computer
 
 const view = { days: '30', measure: 'output', group: 'daily', ...JSON.parse(localStorage.getItem('view') || '{}') };
@@ -44,7 +49,7 @@ function drawRobots(sessions, tasks) {
       c.li.append(c.art, el('div', { className: 'head' }, c.project, c.badge), c.title, c.doing, c.helpers, c.tasks, c.pr, c.meta);
       c.open.addEventListener('click', async (e) => {
         e.preventDefault();
-        const ok = await fetch(`/api/open?id=${encodeURIComponent(s.id)}`, { method: 'POST' }).then((r) => r.ok, () => false);
+        const ok = await ask(`/api/open?id=${encodeURIComponent(s.id)}`, { method: 'POST' }).then((r) => r.ok, () => false);
         if (!ok) $('now-sum').textContent = "Couldn't open that session. Is it still open in Claude?";
       });
       cards.set(s.id, c);
@@ -87,7 +92,9 @@ function drawRobots(sessions, tasks) {
 
 async function loadLive() {
   try {
-    const live = await (await fetch('/api/live')).json();
+    const r = await ask('/api/live');
+    if (r.status === 403) { $('now-sum').textContent = 'To see your dashboard, press "Open the dashboard" in the Robots pane. That is needed again each time the server has started.'; setTimeout(loadLive, 2000); return; }
+    const live = await r.json();
     drawRobots(live.sessions, live.tasks);
     const when = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
     $('limits').textContent = live.limits ? `Plan: ${[['5 hours', live.limits.five], ['week', live.limits.week]].filter(([, w]) => w).map(([n, w]) => `${n} ${Math.round(w.pct)}% (${w.runsOutAt ? `at this pace it runs out ${when(w.runsOutAt)}, ` : ''}resets ${when(w.resetsAt)})`).join(', ')}` : '';
@@ -102,7 +109,9 @@ async function loadStats() {
   clearTimeout(timer);
   const days = view.days;
   try {
-    const d = await (await fetch(`/api/stats?days=${days}`)).json();
+    const r = await ask(`/api/stats?days=${days}`);
+    if (!r.ok) throw new Error(String(r.status));
+    const d = await r.json();
     if (days !== view.days) return; // another period was chosen meanwhile
     data = d; drawStats();
   } catch {} // the live part says it

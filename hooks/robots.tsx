@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
 
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
+import { readPlace } from './place'
+import { proof } from './proof'
 import { removeTask } from './tasks'
 import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
 
@@ -13,6 +15,7 @@ const PANE = 'robots'
 const FEW = 5
 const EVERY_MS = 3000
 const START_AGAIN_MS = 60_000
+const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another Windows account. Stop it, and yours starts by itself.'
 const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer.'
 
 const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
@@ -109,9 +112,38 @@ function keepLimits(windows: readonly SessionRateLimit[], at: number) {
   if (five || week) limits = { at, five, week }
 }
 
-/** Every POST to the dashboard server; it takes them only with this header, which a website can't send. */
+const BAD_KEY = 'The file ~/.claude/robots/key holds no key. Delete it and stop the dashboard server; both come back by themselves.'
+/** The server can't show that it is this account's own. Nothing it says is used, and it is told nothing. */
+class NotOurs extends Error {}
+
+/** The key this account's server made; there is none before its first start. */
+async function readKey($: EngineInterface) {
+  const key = String(await $.fs.read((await readPlace($)).key)).trim()
+  if (!/^[0-9a-f]{64}$/.test(key)) throw new NotOurs(BAD_KEY) // an empty one anybody could know
+  return key
+}
+
+/** One call to the dashboard server. Both sides prove with the key that they belong to this account, and never send the key. */
+async function call($: EngineInterface, key: string, method: 'GET' | 'POST', to: string, body = '', more: { timeoutMs?: number } = {}) {
+  const { href, pathname, search } = new URL(to, URL_), path = pathname + search // as it is sent: a ' becomes %27
+  const at = String(await $.clock.now()), nonce = crypto.randomUUID()
+  const got = await $.http.fetch(href, {
+    ...more, method, ...(method === 'POST' ? { body } : {}),
+    headers: { 'content-type': 'application/json', 'x-robots-at': at, 'x-robots-nonce': nonce, 'x-robots-proof': await proof(key, 'ask', method, path, at, nonce, body) },
+  })
+  if (got.headers['x-robots-proof'] !== (await proof(key, 'answer', nonce, String(got.status), got.text))) throw new NotOurs(NOT_OURS)
+  return got
+}
+
+/** Every call goes out through here: first one that tells nothing, to see that the server is this account's own. */
+async function ask($: EngineInterface, method: 'GET' | 'POST', to: string, body = '', more: { timeoutMs?: number } = {}) {
+  const key = await readKey($)
+  await call($, key, 'GET', '/api/hello', '', more)
+  return call($, key, method, to, body, more)
+}
+
 function post($: EngineInterface, what: string, body: object = {}, more: { timeoutMs?: number } = {}) {
-  return $.http.fetch(`${URL_}/api/${what}`, { ...more, method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify(body) })
+  return ask($, 'POST', `/api/${what}`, JSON.stringify(body), more)
 }
 
 /** Starts the dashboard server without a window; a second one at the same time finds the port taken and ends. */
@@ -164,8 +196,9 @@ async function report($: EngineInterface) {
       await draw($, artOf(s))
       for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
     }
-  } catch {
-    if (seen) { // where nobody looks at the pane, nothing is started for it
+  } catch (err) {
+    if (err instanceof NotOurs) await update($, problemAtom, () => err.message)
+    else if (seen) { // where nobody looks at the pane, nothing is started for it
       try {
         await update($, problemAtom, () => (cantStart ? NO_NODE : 'Starting the dashboard server…'))
         await startServer($)
@@ -196,7 +229,7 @@ async function draw($: EngineInterface, s: Art) {
   if (fetching.has(key) || (await read($, artAtom))[key]) return
   fetching.add(key)
   try {
-    const { ok, text } = await $.http.fetch(`${URL_}/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
+    const { ok, text } = await ask($, 'GET', `/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
     if (ok) await update($, artAtom, art => ({ ...art, [key]: text }))
   } finally {
     fetching.delete(key)
@@ -215,9 +248,11 @@ async function openSession($: EngineInterface, s: RobotSession) {
 /** explorer.exe ends with code 1 even when it opened the page, so only a failed start counts. */
 async function openDashboard($: EngineInterface) {
   try {
-    await $.process.run(['explorer.exe', 'http://localhost:4600'])
-  } catch {
-    $.ui.toast('Could not open the browser. The dashboard is at http://localhost:4600')
+    const { ok, text } = await ask($, 'GET', '/api/page')
+    if (!ok) throw new Error(text)
+    await $.process.run(['explorer.exe', `${URL_}/#${text}`]) // not localhost: that can be ::1 too, where somebody else may listen
+  } catch (err) {
+    $.ui.toast(err instanceof NotOurs ? err.message : 'Could not open the dashboard. Try again in a moment.')
   }
 }
 
@@ -305,7 +340,7 @@ export const register: Register = on => {
     const said = e as unknown as { outcome?: string; note?: string }
     if (!['finished', 'waiting', 'needs_you'].includes(said.outcome ?? '')) return { deny: 'outcome must be "finished", "waiting" or "needs_you"' }
     try {
-      const { text } = await post($, 'outcome', { session: await $.session.id(), outcome: said.outcome, note: said.note })
+      const { text } = await post($, 'outcome', { session: await $.session.id(), outcome: said.outcome, note: said.note?.slice(0, 200) })
       return { result: text }
     } catch {
       return { result: 'The dashboard server does not answer, so the pane does not show it. Tell the user how the task ended.' }
@@ -315,7 +350,7 @@ export const register: Register = on => {
   on('tool.call', { tool: PROJECT_TOOL }, async ($, e) => {
     const { name, brief } = e as unknown as { name?: string; brief?: string }
     try {
-      const { ok, text } = await post($, 'project', { name, brief })
+      const { ok, text } = await post($, 'project', { name, brief: typeof brief === 'string' ? brief.slice(0, 4000) : brief })
       return ok ? { result: `Made ${text}. A new session there is open in the app with your brief filled in: the user confirms the folder and sends it. The work goes on there, not here.` } : { deny: text }
     } catch {
       return { deny: 'The dashboard server does not answer. Open the Robots pane, which starts it.' }

@@ -10,5 +10,5 @@ export function readPlace({ env = process.env, home = os.homedir() } = {}) {
   let set = {};
   try { set = JSON.parse(fs.readFileSync(`${own}/settings.json`, 'utf8')) ?? {}; } catch { /* none yet: the usual places */ }
   const at = (v, usual) => (typeof v === 'string' && v ? slashes(v) : usual);
-  return { claudeDir, own, projectsDir: at(set.projects, `${slashes(home)}/projects`), board: at(set.board, `${own}/board.json`) };
+  return { claudeDir, own, projectsDir: at(set.projects, `${slashes(home)}/projects`), board: at(set.board, `${own}/board.json`), key: `${own}/key` };
 }

@@ -39,7 +39,8 @@ async function helper(file, f) {
   return { id: path.basename(file, '.jsonl'), type: String(meta.agentType || 'helper'), task: String(meta.description || ''), doing: [...f.live.pending.values()].at(-1)?.label ?? 'Thinking' };
 }
 
-export async function liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins, now = Date.now(), isAlive = alive }) {
+/** What Claude Code keeps about each running session. */
+export async function openSessions(sessionsDir, isAlive = alive) {
   let names = [];
   try { names = await fs.readdir(sessionsDir); } catch { return []; }
   const out = [];
@@ -47,7 +48,14 @@ export async function liveSessions({ sessionsDir, projectsDir, logs, reports, pr
     if (!/^\d+\.json$/.test(n)) continue;
     let s;
     try { s = JSON.parse(await fs.readFile(path.join(sessionsDir, n), 'utf8')); } catch { continue; } // being written
-    if (!s.sessionId || !isAlive(s.pid)) continue;
+    if (s.sessionId && isAlive(s.pid)) out.push(s);
+  }
+  return out;
+}
+
+export async function liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins, now = Date.now(), isAlive = alive }) {
+  const out = [];
+  for (const s of await openSessions(sessionsDir, isAlive)) {
     let live = null;
     const helpers = [];
     for (const [file, f] of logs.files) {

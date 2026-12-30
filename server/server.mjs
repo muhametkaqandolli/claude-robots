@@ -7,7 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Logs } from './lib/logs.mjs';
 import { stats } from './lib/stats.mjs';
-import { liveSessions } from './lib/live.mjs';
+import { liveSessions, openSessions } from './lib/live.mjs';
 import { Alerts } from './lib/alerts.mjs';
 import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './lib/crew.mjs';
 import { readPlace } from './lib/place.mjs';
@@ -45,7 +45,8 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
   const settings = { sound: false };
   const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { Object.assign(settings, JSON.parse(t)); settings.sound = settings.sound === true; }).catch(() => {}) // none yet: quiet
     .then(() => crew.load());
-  const running = () => liveSessions({ sessionsDir: path.join(claudeDir, 'sessions'), projectsDir, logs, reports, prs, crew, plugins });
+  const sessionsDir = path.join(claudeDir, 'sessions');
+  const running = () => liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins });
   /** Where a new session most likely goes: the projects folder, the ones in it, and ~/.claude/mods. */
   const folders = async () => { try { return [projectsDir, ...(await fs.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => `${projectsDir}/${d.name}`), ...await fs.stat(mods).then(() => [mods], () => [])]; } catch { return []; } };
   /** The sessions and tasks as the pane shows them, each robot with its queue. */
@@ -229,7 +230,7 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
     const fresh = [...await runQueues(sessions), ...alerts.watch(sessions), ...alerts.watchLimits(reports.limits())];
     if (settings.sound && fresh.length) play((fresh.find((a) => a.kind !== 'done') ?? fresh[0]).kind);
   };
-  const loop = async () => { try { await loaded; await logs.scan(); await watch(); } catch (e) { console.error('Reading the logs failed:', e.message); } if (server.listening) timer = setTimeout(loop, SCAN_MS); }; // closed meanwhile: it ends
+  const loop = async () => { let wait = SCAN_MS; try { await loaded; await logs.scan(Date.now(), (await openSessions(sessionsDir)).map((s) => s.sessionId)); await watch(); if (!logs.ready) wait = 0; } catch (e) { console.error('Reading the logs failed:', e.message); } if (server.listening) timer = setTimeout(loop, wait); }; // closed meanwhile: it ends
   server.on('listening', loop);
   server.on('close', () => clearTimeout(timer));
   return { server, logs, idleFor: () => Date.now() - lastAsked };

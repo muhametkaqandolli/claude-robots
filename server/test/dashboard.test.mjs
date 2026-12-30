@@ -102,6 +102,14 @@ test('only what was added is read, half-written and broken lines do no harm', as
   assert.equal(stats(logs, { now: NOW }).totals.today.output, 150);
 });
 
+test('after a start the logs of running sessions come first, helpers too, then the newest, a slice at a time', async (t) => {
+  const { dir } = await setup({ 'projects/p/run.jsonl': [answer('m1', NOW, { out: 1 })], 'projects/p/run/subagents/h.jsonl': [answer('m2', NOW, { out: 2 })], 'projects/p/new.jsonl': [answer('m3', NOW, { out: 4 })], 'projects/p/old.jsonl': [answer('m4', NOW, { out: 8 })] }, t);
+  for (const [f, at] of [['run.jsonl', 1], ['run/subagents/h.jsonl', 1], ['new.jsonl', 9], ['old.jsonl', 5]]) await fs.utimes(path.join(dir, 'projects/p', f), at, at);
+  const logs = new Logs({ root: path.join(dir, 'projects'), projectsDir: 'C:/projects', sliceMs: -1 }), seen = [];
+  for (let i = 0; i < 4; i++) { await logs.scan(Date.now(), ['run']); seen.push([stats(logs, { now: NOW }).totals.today.output, logs.ready]); }
+  assert.deepEqual(seen, [[3, false], [7, false], [15, true], [15, true]]);
+});
+
 test('known logs are read every round, new ones are looked for every 10 seconds, and a removed one stops nothing', async (t) => {
   const { dir, logs } = await setup({ 'projects/p/a.jsonl': [answer('m1', NOW)], 'projects/p/gone.jsonl': [answer('m2', NOW)] }, t);
   const today = () => stats(logs, { now: NOW }).totals.today.output, at = Date.now();

@@ -61,47 +61,59 @@ export function hookLabel(command) {
 // The app's own bookkeeping, not work: left out of the tool ranking.
 const BOOKKEEPING = /^mcp__(ccd_turn|usage-band)__|^ToolSearch$/;
 
+/** The session a log belongs to, and whether it is one of its helpers'. */
+function ownerOf(name) {
+  const parts = name.split(/[\\/]/), at = parts.indexOf('subagents');
+  return { sub: at > 0, session: at > 0 ? parts[at - 1] : path.basename(name, '.jsonl') };
+}
+
 export class Logs {
   #names = []; #listedAt = -Infinity;
 
-  constructor({ root, projectsDir }) {
+  /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next. */
+  constructor({ root, projectsDir, sliceMs = 1000 }) {
+    this.sliceMs = sliceMs;
     this.root = root;
     this.projectsDir = projectsDir;
     this.files = new Map(); // path -> { offset, session, sub, mtime, live }
     this.messages = new Map(); // message id -> usage; one answer is logged several times
     this.events = new Map(); // id -> { t, kind, name }
     this.picked = new Map(); // task number -> { t, session }: who last moved it to doing on the board
-    this.ready = false;
+    this.ready = false; // true once every log was read
     this.scanning = null;
   }
 
-  /** Reads what is new. Calls made while one runs share it. */
-  scan(now = Date.now()) {
-    this.scanning ??= this.#scan(now).finally(() => { this.scanning = null; });
+  /** Reads what is new. Calls made while one runs share it.
+   *  `first`: ids of running sessions. Their logs are always read, and the others, newest first, only for a while. */
+  scan(now = Date.now(), first = null) {
+    this.scanning ??= this.#scan(now, first).finally(() => { this.scanning = null; });
     return this.scanning;
   }
 
-  async #scan(now) {
+  async #scan(now, first) {
     const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY') throw e; return null; };
     if (now - this.#listedAt >= LIST_MS) {
       this.#names = (await fs.readdir(this.root, { recursive: true }).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
       this.#listedAt = now;
     }
-    const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { name, file, st: await fs.stat(file).catch(missing) }; }));
-    for (const { name, file, st } of found) if (st) await this.#readFile(file, name, st).catch(missing);
+    const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
+    const begun = Date.now(), runs = (x) => !!first?.includes(x.session);
+    let read = false;
+    for (const x of found.filter((y) => y.st).sort((a, b) => runs(b) - runs(a) || b.st.mtimeMs - a.st.mtimeMs)) {
+      if (this.files.get(x.file)?.offset === x.st.size) { this.files.get(x.file).mtime = x.st.mtimeMs; continue; }
+      if (first && read && !runs(x) && Date.now() - begun > this.sliceMs) return;
+      await this.#readFile(x).catch(missing);
+      read = true;
+    }
     this.ready = true;
   }
 
-  async #readFile(file, name, st) {
+  async #readFile({ file, st, session, sub }) {
     let f = this.files.get(file);
-    if (!f) {
-      const parts = name.split(/[\\/]/), at = parts.indexOf('subagents');
-      f = { offset: 0, sub: at > 0, session: at > 0 ? parts[at - 1] : path.basename(name, '.jsonl'), live: newLive() };
-      this.files.set(file, f);
-    }
+    if (!f) this.files.set(file, f = { offset: 0, sub, session, live: newLive() });
     f.mtime = st.mtimeMs;
     if (st.size < f.offset) f.offset = 0; // rewritten: read again, ids keep it from counting twice
-    if (st.size === f.offset) return;
+    if (st.size === f.offset) return; // empty
     const h = await fs.open(file, 'r');
     try {
       let size = CHUNK;

@@ -428,11 +428,15 @@ test('a session is outdated once a plugin it loaded changes', async (t) => {
     'settings.json': JSON.stringify({ enabledPlugins: { 'off@local': false } }),
     'market/.claude-plugin/marketplace.json': JSON.stringify({ plugins: [{ name: 'mine', source: './mine' }] }),
     'market/mine/hooks/a.ts': 'x', 'market/mine/hooks/a.test.ts': 'x', 'market/mine/README.md': 'x', 'market/mine/server/s.mjs': 'x', 'market/mine/.claude-plugin/types/b/index.d.ts': 'x',
+    'market/mine/.git/x/a.json': 'x', 'market/mine/node_modules/b/c.js': 'x', 'market/mine/main.js': 'x',
   }, t);
   await fs.writeFile(path.join(dir, 'plugins/known_marketplaces.json'), JSON.stringify({ local: { source: { source: 'directory', path: path.join(dir, 'market') } }, web: { source: { source: 'github' } } }));
-  await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8);
-  const p = new Plugins(dir);
+  await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8); await fs.utimes(path.join(dir, 'market/mine/main.js'), 7, 7);
+  const p = new Plugins(dir), lists = t.mock.method(fs, 'readdir');
   assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README, its server and the engine\'s own types do not count');
+  const listed = lists.mock.calls.map(({ arguments: [at, how] }) => [path.relative(path.join(dir, 'market/mine'), at), !!how?.recursive]); lists.mock.restore();
+  assert.deepEqual(listed.filter(([at, all]) => /^(\.git|node_modules|server)/.test(at) || (at === '' && all)), [], 'big folders that no session loads are not even listed');
+  await fs.utimes(path.join(dir, 'market/mine/main.js'), 9, 9); assert.equal((await new Plugins(dir).changed(NOW)).get('mine'), 9000, 'a file beside the folders counts');
   assert.deepEqual([await p.since(4000, NOW), await p.since(5000, NOW), await p.since(8000, NOW)], [['far', 'mine'], ['mine'], []]);
   const both = new Plugins(dir); assert.deepEqual((await Promise.all([both.since(4000, NOW), both.since(4000, NOW)]))[1], ['far', 'mine'], 'asked while it still looks');
   assert.deepEqual(await new Plugins(path.join(dir, 'nothing')).since(0), []);

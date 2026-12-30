@@ -695,6 +695,26 @@ test('labels are short and never show a command', () => {
   assert.equal(projectOf(undefined, 'C:/projects'), 'unknown');
 });
 
+test('no POST route answers without the mod\'s header, a new one included', async (t) => {
+  const { dir } = await setup({}, t), opened = [];
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, openInApp: (l) => opened.push(l), settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const source = await fs.readFile(new URL('../server.mjs', import.meta.url), 'utf8'), routes = [...new Set([...source.matchAll(/'(\/api\/\w+)'/g)].map((m) => m[1]))].filter((r) => !['/api/live', '/api/stats'].includes(r));
+  assert.ok(routes.length >= 10, String(routes));
+  const post = async (route, headers) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${route}`, { method: 'POST', headers, body: '{}' }); return [route, r.status]; };
+  for (const route of [...routes, '/api/not-made-yet']) for (const headers of [{}, { 'x-robots-mod': '1', origin: 'https://evil.example' }]) assert.deepEqual(await post(route, headers), [route, 403]);
+  assert.deepEqual(await post('/api/not-made-yet', { 'x-robots-mod': '1' }), ['/api/not-made-yet', 405], 'so the mod knows that the server is older');
+  assert.deepEqual(opened, []);
+});
+
+test('the server tells the mod which limit is nearly used up', async (t) => {
+  const { dir } = await setup({}, t), { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  let at = 0; const resetsAt = iso(Date.now() + HOUR);
+  const tight = async (five, week) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/api/report`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify({ session: 'app', waiting: [], limits: { at: ++at, five: { pct: five, resetsAt }, week: { pct: week, resetsAt } } }) }); const l = (await r.json()).tight; return l && [l.name, l.pct, l.resetsAt === resetsAt]; };
+  assert.deepEqual([await tight(79, 89), await tight(80, 89), await tight(95, 90)], [null, ['5-hour', 80, true], ['weekly', 90, true]]);
+});
+
 test('the server answers only this computer, only reads, and refuses wrong input', async (t) => {
   const { dir } = await setup({ 'projects/p/a.jsonl': [answer('m1', Date.now())] }, t);
   const { server, logs } = createServer({ claudeDir: dir, projectsDir: 'C:/projects' });
@@ -708,5 +728,5 @@ test('the server answers only this computer, only reads, and refuses wrong input
   assert.equal((await get('/api/stats?days=-1')).code, 400);
   assert.equal((await get('/../server.mjs')).code, 404);
   assert.equal((await get('/', { headers: { host: 'evil.example' } })).code, 403);
-  assert.equal((await get('/api/live', { method: 'POST' })).code, 405);
+  assert.equal((await get('/api/live', { method: 'POST', headers: { 'x-robots-mod': '1' } })).code, 405);
 });

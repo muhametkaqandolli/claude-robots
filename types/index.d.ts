@@ -31,6 +31,8 @@ export type RobotView = {
   /** Tokens written today, all sessions. */
   today: number
   limits: { five: RobotLimit | null; week: RobotLimit | null } | null
+  /** The limit that is nearly used up, if any, as the server sees it. */
+  tight: (RobotLimit & { name: string }) | null
   sound: boolean
 }
 

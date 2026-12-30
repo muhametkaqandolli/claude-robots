@@ -12,7 +12,7 @@ import { Alerts } from './lib/alerts.mjs';
 import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './lib/crew.mjs';
 import { readPlace } from './lib/place.mjs';
 import { Prs } from './lib/prs.mjs';
-import { finish, newQueue, outcome, queuePrompt, step, waitingIn } from './lib/queue.mjs';
+import { finish, newQueue, outcome, queuePrompt, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
 import { robotFile, STATES } from './public/robot.js';
@@ -94,11 +94,11 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
       if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || '')) return send(403, 'text/plain', 'Only on this computer.');
       lastAsked = Date.now();
       const url = new URL(req.url, 'http://localhost');
-      const live = async () => ({ ready: logs.ready, ...(await state()), limits: reports.limits() });
+      const live = async () => { const limits = reports.limits(); return { ready: logs.ready, ...(await state()), limits, tight: tightLimit(limits) }; };
       // A website can't send this header here: the browser would first ask with OPTIONS, which is refused below.
       const fromMod = req.headers['x-robots-mod'] === '1' && !req.headers.origin;
+      if (req.method === 'POST' && url.pathname !== '/api/open' && !fromMod) return send(403, 'text/plain', 'Only from the robots mod.'); // every route below; /api/open checks for itself, as the page may use it
       if (req.method === 'POST' && url.pathname === '/api/report') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const said = await json(req);
         if (!reports.take(said)) return send(400, 'text/plain', 'Not a report.');
         if (Date.now() - today.at > 10_000) today = { at: Date.now(), output: stats(logs, { days: 1 }).totals.today.output };
@@ -107,7 +107,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt }));
       }
       if (req.method === 'POST' && ['/api/name', '/api/assign', '/api/start'].includes(url.pathname)) {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const { robot: key, name, task: num } = (await json(req)) ?? {};
         const sessions = await running(), robot = sessions.find((s) => s.key === key), task = (await tasksFor(sessions)).find((t) => t.num === num);
         if (url.pathname === '/api/name') {
@@ -127,7 +126,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/review') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const { robot: key, angle } = (await json(req)) ?? {}, robot = (await running()).find((s) => s.key === key);
         if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
         if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
@@ -136,7 +134,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/queue') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const { robot: key, action } = (await json(req)) ?? {}, q = crew.queues.get(key);
         if (action === 'run') {
           const sessions = await running(), robot = sessions.find((s) => s.key === key);
@@ -150,7 +147,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/outcome') { // the session's own word, through its mod's tool
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const { session, finished, outcome: how = { true: 'finished', false: 'needs_you' }[finished], note } = (await json(req)) ?? {}; // `finished`: from a session that has not reloaded the mod yet
         if (!OUTCOMES.includes(how) || (note != null && typeof note !== 'string')) return send(400, 'text/plain', `outcome must be one of ${OUTCOMES.join(', ')}`);
         const sessions = await running(), s = sessions.find((x) => x.id === session), why = note?.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
@@ -164,7 +160,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'text/plain', `Noted: the Robots pane shows it on task #${its.num}. End your turn now.`);
       }
       if (req.method === 'POST' && url.pathname === '/api/new') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const folder = (await json(req))?.folder;
         if (folder === '') { newSession(); return send(204, 'text/plain'); } // the app's own folder picker
         // only a folder on this computer's own drives
@@ -174,7 +169,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/project') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const { name, brief } = (await json(req)) ?? {};
         const clean = typeof name === 'string' ? name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
         if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean) || (brief != null && typeof brief !== 'string')) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
@@ -186,7 +180,6 @@ export function createServer({ claudeDir, projectsDir, board = path.join(claudeD
         return send(200, 'text/plain', folder);
       }
       if (req.method === 'POST' && url.pathname === '/api/sound') {
-        if (!fromMod) return send(403, 'text/plain', 'Only from the robots mod.');
         const on = (await json(req))?.on;
         if (typeof on !== 'boolean') return send(400, 'text/plain', 'on must be true or false');
         settings.sound = on;

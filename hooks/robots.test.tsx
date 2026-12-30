@@ -45,7 +45,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('http.fetch', (_: any, e: any) => {
     if (!isUp()) throw new Error('refused')
     const reply = (text: string, status = 200) => ({ value: { status, ok: status < 300, headers: {}, text } })
-    if (e.url.endsWith('/api/report')) { sent.reports.push({ ...JSON.parse(e.init.body), mod: e.init.headers['x-robots-mod'] }); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, alerts: alerts(), prompt: prompt() })) }
+    if (e.url.endsWith('/api/report')) { sent.reports.push({ ...JSON.parse(e.init.body), mod: e.init.headers['x-robots-mod'] }); return reply(JSON.stringify({ ...patch(VIEW), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     sent.opened.push(e.url)

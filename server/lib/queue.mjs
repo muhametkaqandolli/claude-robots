@@ -5,7 +5,7 @@ const START_MS = 60_000; // a prompt that started nothing by then got lost
 const GONE_MS = 60_000; // a closed session ends its queue, so that opening it days later starts nothing
 const STUCK_MS = 60_000; // tell the person after so long, once per stop
 
-/** The plan limit that is nearly used up, if any. The robots mod warns at the same numbers. */
+/** The plan limit that is nearly used up, if any: a queue stops there, and the robots mod asks once more. */
 export function tightLimit(l) {
   if (l?.week && l.week.pct >= 90) return { name: 'weekly', ...l.week };
   if (l?.five && l.five.pct >= 80) return { name: '5-hour', ...l.five };

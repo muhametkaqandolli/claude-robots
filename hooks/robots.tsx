@@ -109,11 +109,9 @@ function keepLimits(windows: readonly SessionRateLimit[], at: number) {
   if (five || week) limits = { at, five, week }
 }
 
-/** The plan limit that is nearly used up, if any: 80% of the 5 hours or 90% of the week. */
-function tightLimit(limits: RobotView['limits']) {
-  if (limits?.week && limits.week.pct >= 90) return { name: 'weekly', ...limits.week }
-  if (limits?.five && limits.five.pct >= 80) return { name: '5-hour', ...limits.five }
-  return null
+/** Every POST to the dashboard server; it takes them only with this header, which a website can't send. */
+function post($: EngineInterface, what: string, body: object = {}, more: { timeoutMs?: number } = {}) {
+  return $.http.fetch(`${URL_}/api/${what}`, { ...more, method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify(body) })
 }
 
 /** Starts the dashboard server without a window; a second one at the same time finds the port taken and ends. */
@@ -138,11 +136,7 @@ async function report($: EngineInterface) {
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
-    const { ok, status, text } = await $.http.fetch(`${URL_}/api/report`, {
-      method: 'POST', timeoutMs: 5000,
-      headers: { 'content-type': 'application/json', 'x-robots-mod': '1' },
-      body: JSON.stringify({ session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom) }),
-    })
+    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom) }, { timeoutMs: 5000 })
     if (!ok) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
@@ -154,6 +148,7 @@ async function report($: EngineInterface) {
       folders: got.folders ?? [],
       today: got.today,
       limits: got.limits,
+      tight: got.tight ?? null,
       sound: got.sound === true,
     }
     const alerts = got.alerts ?? []
@@ -210,7 +205,7 @@ async function draw($: EngineInterface, s: Art) {
 
 async function openSession($: EngineInterface, s: RobotSession) {
   try {
-    const { ok } = await $.http.fetch(`${URL_}/api/open?id=${encodeURIComponent(s.id)}`, { method: 'POST', headers: { 'x-robots-mod': '1' } })
+    const { ok } = await post($, `open?id=${encodeURIComponent(s.id)}`)
     if (!ok) $.ui.toast("Couldn't open that session. Is it still open in Claude?")
   } catch {
     $.ui.toast('The dashboard server does not answer.')
@@ -229,7 +224,7 @@ async function openDashboard($: EngineInterface) {
 /** Tells the server what you decided, then draws the answer. */
 async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'new' | 'queue' | 'project' | 'review', body: { angle?: string; action?: 'run' | 'skip' | 'stop'; folder?: string; robot?: string | null; name?: string; task?: number }) {
   try {
-    const { ok, status, text } = await $.http.fetch(`${URL_}/api/${what}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify(body) })
+    const { ok, status, text } = await post($, what, body)
     if (!ok) $.ui.toast(status === 404 || status === 405 ? 'The dashboard server is an older version. Restart it.' : text)
     else if (what === 'review') $.ui.toast('The review starts. Its finds, 10 at most, come to the to-dos.')
     else if (what === 'project') $.ui.toast(`Made ${text}. Confirm the folder in the new session.`)
@@ -264,7 +259,7 @@ async function closeSession($: EngineInterface, s: RobotSession) {
 
 async function setSound($: EngineInterface, on: boolean) {
   try {
-    const { ok } = await $.http.fetch(`${URL_}/api/sound`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify({ on }) })
+    const { ok } = await post($, 'sound', { on })
     if (!ok) $.ui.toast("Couldn't change the sound.")
     await report($)
   } catch {
@@ -310,10 +305,7 @@ export const register: Register = on => {
     const said = e as unknown as { outcome?: string; note?: string }
     if (!['finished', 'waiting', 'needs_you'].includes(said.outcome ?? '')) return { deny: 'outcome must be "finished", "waiting" or "needs_you"' }
     try {
-      const { text } = await $.http.fetch(`${URL_}/api/outcome`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' },
-        body: JSON.stringify({ session: await $.session.id(), outcome: said.outcome, note: said.note }),
-      })
+      const { text } = await post($, 'outcome', { session: await $.session.id(), outcome: said.outcome, note: said.note })
       return { result: text }
     } catch {
       return { result: 'The dashboard server does not answer, so the pane does not show it. Tell the user how the task ended.' }
@@ -323,7 +315,7 @@ export const register: Register = on => {
   on('tool.call', { tool: PROJECT_TOOL }, async ($, e) => {
     const { name, brief } = e as unknown as { name?: string; brief?: string }
     try {
-      const { ok, text } = await $.http.fetch(`${URL_}/api/project`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-robots-mod': '1' }, body: JSON.stringify({ name, brief }) })
+      const { ok, text } = await post($, 'project', { name, brief })
       return ok ? { result: `Made ${text}. A new session there is open in the app with your brief filled in: the user confirms the folder and sends it. The work goes on there, not here.` } : { deny: text }
     } catch {
       return { deny: 'The dashboard server does not answer. Open the Robots pane, which starts it.' }
@@ -393,7 +385,7 @@ export const register: Register = on => {
     const removing = await read($, removingAtom)
     const starting = await read($, startingAtom)
     const open = await read($, openAtom)
-    const tight = tightLimit(view?.limits ?? null)
+    const tight = view?.tight ?? null
     const Select = 'Select' in table ? table.Select : undefined
     const Input = 'Input' in table ? table.Input : undefined
     if (!view) return <Box><Text dimColor>{problem ?? 'Looking for your sessions…'}</Text></Box>

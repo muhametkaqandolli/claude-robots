@@ -29,9 +29,13 @@ let platform = 'windows'
 /** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
 const KEY = 'a1'.repeat(32)
 
-/** Gives calls under way the time to make their proofs, which no mocked clock moves on. */
+let calls = 0
+/** Waits for the calls under way, which make their proofs in real time: until none came for a while. */
 async function settled() {
-  for (let i = 0; i < 40; i++) await crypto.subtle.digest('SHA-256', new Uint8Array(1))
+  for (let quiet = 0, seen = calls; quiet < 150; quiet++) {
+    await crypto.subtle.digest('SHA-256', new Uint8Array(1))
+    if (calls !== seen) [quiet, seen] = [0, calls]
+  }
 }
 
 /** A pane whose presses are over once the call they make has its proof, which takes a moment. */
@@ -74,6 +78,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('http.fetch', async (_: any, e: any) => {
     if (!isUp()) throw new Error('refused')
     const h = e.init.headers
+    calls++
     sent.asked.push(e.url.slice('http://127.0.0.1:4600'.length))
     expect(h['x-robots-proof']).toBe(await proof(KEY, 'ask', e.init.method, e.url.slice('http://127.0.0.1:4600'.length), h['x-robots-at'], h['x-robots-nonce'], e.init.body ?? ''))
     expect(JSON.stringify(e)).not.toContain(KEY)

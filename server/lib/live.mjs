@@ -26,6 +26,12 @@ export function liveStatus({ status, statusAt, live, now, waiting = null }) {
   return { state: 'working', doing: last ? last.label : 'Thinking' };
 }
 
+/** What still runs in the background of a session whose turn ended, in a few words; null when nothing does. */
+function stillRunning(live, startedAt, now) {
+  const left = [...live?.background.values() ?? []].filter((b) => b.t >= (startedAt || 0) && now < b.until); // older ones ended with the Claude Code that ran them
+  return left.length ? `Still running: ${left[0].label}${left.length > 1 ? `, and ${left.length - 1} more` : ''}` : null;
+}
+
 /** The Claude app's own link to one of its sessions; null for a session in a terminal, which has none. */
 export const appLink = (hostId) => (/^local_[A-Za-z0-9-]{1,64}$/.test(hostId || '') ? `claude://claude.ai/epitaxy/${hostId}` : null);
 
@@ -64,13 +70,14 @@ export async function liveSessions({ sessionsDir, projectsDir, logs, reports, pr
     }
     const at = s.statusUpdatedAt || s.updatedAt || s.startedAt || now;
     const status = liveStatus({ status: s.status, statusAt: at, live, now, waiting: reports?.waiting(s.sessionId, now) });
+    const runs = ['done', 'resting'].includes(status.state) ? stillRunning(live, s.startedAt, now) : null;
     const pr = prs?.get(live?.pr, now) ?? null;
     const key = /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? s.hostSessionId : s.sessionId; // the app's id outlives a /clear
     const reload = await plugins?.since(Math.max(s.startedAt || 0, reports?.loadedAt(s.sessionId) ?? 0), now) ?? [];
     out.push({ id: s.sessionId, reload, context: reports?.context(s.sessionId, now) ?? null, key, name: crew?.name(key) ?? null, asleep: false, pr, branch: pr?.branch ?? await branchOf(s.cwd), title: s.name || 'New session', project: projectOf(s.cwd, projectsDir), model: live?.model || null, link: appLink(s.hostSessionId),
-      since: at, startedAt: s.startedAt, helpers, step: ['working', 'needs'].includes(status.state) ? live?.steps.now ?? null : null, ...status });
+      since: at, startedAt: s.startedAt, helpers, step: ['working', 'needs'].includes(status.state) ? live?.steps.now ?? null : null, ...status, waits: !!runs && status.state === 'done', ...(runs && { doing: runs }) }); // a web server runs for days: such a robot rests
   }
-  for (const r of await crew?.asleep(out) ?? []) out.push({ ...r, asleep: true, state: 'resting', doing: 'Asleep. Click to go on', model: null, branch: null, pr: null, step: null, helpers: [], reload: [], context: null, since: null, startedAt: 0 });
+  for (const r of await crew?.asleep(out) ?? []) out.push({ ...r, asleep: true, state: 'resting', waits: false, doing: 'Asleep. Click to go on', model: null, branch: null, pr: null, step: null, helpers: [], reload: [], context: null, since: null, startedAt: 0 });
   const order = ['needs', 'failed', 'working', 'done', 'resting'];
   return out.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.asleep - b.asleep || a.startedAt - b.startedAt);
 }

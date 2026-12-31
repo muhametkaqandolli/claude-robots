@@ -444,7 +444,7 @@ export const register: Register = on => {
     const Input = 'Input' in table ? table.Input : undefined
     if (!view) return <Box><Text dimColor>{problem ?? 'Looking for your sessions…'}</Text></Box>
 
-    const ready: RobotTask[] = view.tasks.filter(t => t.status !== 'waiting' && !view.sessions.some(s => s.key === t.robot)) // the rest waits for someone else or is on its robot's card
+    const ready: RobotTask[] = view.tasks.filter(t => !view.sessions.some(s => s.key === t.robot)) // the rest is on its robot's card
     const projects = [...new Set(ready.map(t => t.project))]
     const list = ready.filter(t => t.project === project)
     const old = view.sessions.filter(s => s.reload.length)
@@ -596,7 +596,7 @@ export const register: Register = on => {
                       ? s.link && s.id !== me && <Button key={`see:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`Open the session of #${t.num}`} onPress={() => void openSession($, s)}>Open</Button>
                       : !s.asleep && !s.queue && !busy
                       ? <Button key={`go:${t.num}`} variant={t.now === 'waiting' ? 'secondary' : 'primary'} label={`${go} #${t.num}`} onPress={() => void (tight ? update($, startingAtom, () => t.num) : decide($, 'start', { task: t.num }))}>{go}</Button>
-                      : null}{remove(t)}</Box>{t.status !== 'waiting' && !LIVE.includes(t.now) && <Button key={`back:${t.num}`} plain dimColor label={`Take back #${t.num}`} onPress={() => void decide($, 'assign', { task: t.num, robot: null })}>Take back</Button>}</Box>)}
+                      : null}{remove(t)}</Box>{!LIVE.includes(t.now) && <Button key={`back:${t.num}`} plain dimColor label={`Take back #${t.num}`} onPress={() => void decide($, 'assign', { task: t.num, robot: null })}>Take back</Button>}</Box>)}
                     {sure(t)}
                     {tight && starting === t.num && !s.asleep && !busy && (
                       <Box flexDirection="column" paddingLeft={2}>

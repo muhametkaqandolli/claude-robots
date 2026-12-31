@@ -12,11 +12,11 @@ const VIEW = {
     { id: 'zz', reload: [], context: null, queue: null, key: 'local_zz', name: 'Sleeper', asleep: true, helpers: [], title: 'Old', project: 'blog', state: 'resting', doing: 'Asleep. Click to go on', link: 'claude://z' },
   ],
   tasks: [
-    { num: 233, project: 'web-shop', title: 'Review the guide', status: 'waiting', robot: null },
     ...[1, 2, 3, 4, 5, 6, 7].map(n => ({ num: n, project: 'web-shop', title: `Task ${n}`, status: 'todo', robot: n === 1 ? 'local_other' : null })),
     { num: 20, project: 'sudoku', title: 'Hints', status: 'todo', robot: null },
     { num: 21, project: 'gone', title: 'Lost', status: 'todo', robot: null },
     { num: 9, project: 'bakery', title: 'Orders', status: 'doing', robot: 'local_zz' },
+    { num: 233, project: 'web-shop', title: 'Review the guide', status: 'waiting', robot: null }, // the server sends these last
   ],
   folders: ['C:/projects', 'C:/projects/blog', 'C:/projects/sudoku'],
   today: 123456,
@@ -190,9 +190,10 @@ test('to-dos open per project, are given to a robot, and start there', async ($,
   await ui.press({ key: 'p:web-shop' })
   expect(await ui.find({ key: 'give:5' })).toBeDefined()
   expect(await ui.find({ key: 'give:7' })).toBeUndefined()
-  expect(await ui.find({ key: 'give:233' })).toBeUndefined() // waits for someone else
   await ui.press({ key: 'all' })
   expect(await ui.find({ key: 'give:7' })).toBeDefined()
+  expect(await ui.find({ key: 'give:233' })).toBeDefined() // waits for someone else, and says so
+  expect(await ui.find({ type: 'Text', text: 'Waiting' })).toBeDefined()
   await ui.press({ key: 'give:2' })
   for (const key of ['to:local_other', 'to:term', 'to:local_zz']) expect(await ui.find({ key })).toBeUndefined() // other projects
   await ui.press({ key: 'to:local_me' })
@@ -223,9 +224,9 @@ test('a given to-do leaves the list, and Take back is on its robot unless that w
   }
   await ui.press({ key: 'back:1' })
   expect(sent.decided).toEqual([['assign', { task: 1, robot: null }]])
-  now = status = 'waiting' // for someone else: the list would not show it
+  now = status = 'waiting' // for someone else: the list shows it too
   await clock.advance(6000)
-  expect(await ui.find({ key: 'back:1' })).toBeUndefined()
+  expect(await ui.find({ key: 'back:1' })).toBeDefined()
   now = status = 'todo'
   robot = 'local_closed' // no such robot any more
   await clock.advance(6000)

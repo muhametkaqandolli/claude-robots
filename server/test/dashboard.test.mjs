@@ -374,9 +374,10 @@ test('a real old server makes room for a newer one, and that one stays when an o
     const root = path.join(dir, version);
     await fs.cp(new URL('server', here), path.join(root, 'server'), { recursive: true });
     await fs.mkdir(path.join(root, '.claude-plugin')); await fs.writeFile(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version }));
-    const child = spawn(process.execPath, [path.join(root, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
+    await fs.symlink(root, `${root}-link`, 'junction'); // a plugin folder can be a link
+    const child = spawn(process.execPath, [path.join(`${root}-link`, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
     const ended = new Promise((r) => child.on('exit', r)); t.after(async () => { child.kill(); await ended; });
-    const said = await new Promise((r) => child.stdout.once('data', (d) => r(String(d))));
+    const said = await new Promise((r) => { child.stdout.once('data', (d) => r(String(d))); child.on('exit', () => r('')); });
     assert.match(said, /^Claude dashboard: /, 'it has the port');
     await new Promise((r) => setTimeout(r, 50)); // it refuses calls from before it had the port, and two processes can read the clock some ms apart
     return { ended };

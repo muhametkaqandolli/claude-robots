@@ -1,6 +1,7 @@
 // The page, its answers and one action (open a session in the Claude app), for this computer only.
 //   node server.mjs [--open] [--port 4600] [--idle-exit 10]
 import http from 'node:http';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -256,7 +257,7 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
   return { server, logs, page: guard.page, idleFor: () => Date.now() - lastAsked };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) { // Node names the real file, also when it was started through a link
   const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
   const place = readPlace(), key = await readKey(place.key);
   const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen

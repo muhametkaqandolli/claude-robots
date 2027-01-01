@@ -32,7 +32,7 @@ function main() {
   const list = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'robots', 'private-words.txt');
   let words = [];
   try { words = fs.readFileSync(list, 'utf8').split(/\r?\n/).map((w) => w.trim()).filter((w) => w && !w.startsWith('#')); } catch { console.error(`No ${list}: only folders, emails and your user name are checked.`); }
-  words.push(os.userInfo().username);
+  if (!MADE_UP.test(os.userInfo().username)) words.push(os.userInfo().username); // GitHub's Mac is called runner
   const bad = [], look = (name, text) => { for (const f of findPersonal(text, words)) bad.push(`${name}:${f.line}: ${f.what}`); };
   const at = process.argv.indexOf('--message');
   if (at > 0) look('commit message', fs.readFileSync(process.argv[at + 1], 'utf8').split('\n').filter((l) => !l.startsWith('#')).join('\n'));

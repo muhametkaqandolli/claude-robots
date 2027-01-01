@@ -31,7 +31,7 @@ let platform = 'windows'
 /** The world beneath the mod: a dashboard server that is up or down, and what was sent to it. */
 const KEY = 'a1'.repeat(32)
 
-let begun = 0, open = 0 // calls to the server: each begins when the mod reads the key
+let begun = 0, open = 0 // calls to the server, each from when the mod reads the key, and programs it starts
 /** Waits until no call is under way. They make their proofs in real time, which no mocked clock moves on; the last bit is for what the mod does with the answer. */
 async function settled() {
   let seen = begun, quiet = 0, since = performance.now()
@@ -49,7 +49,16 @@ async function mount($: any, what: any) {
     await done
     await settled()
   }
-  return { find: (q: any) => ui.find(q), findAll: (q: any) => ui.findAll(q), press: (q: any) => after(ui.press(q)), input: (q: any) => after(ui.input(q)), select: (q: any) => after(ui.select(q)), unmount: () => after(ui.unmount()) }
+  /** What should be there. A slow computer may draw it later than settled() waits. */
+  const see = async (q: any) => {
+    const since = performance.now()
+    for (;;) {
+      const found = await ui.find(q)
+      if (found || performance.now() - since > 2000) return found
+      await settled()
+    }
+  }
+  return { see, find: (q: any) => ui.find(q), findAll: (q: any) => ui.findAll(q), press: (q: any) => after(ui.press(q)), input: (q: any) => after(ui.input(q)), select: (q: any) => after(ui.select(q)), unmount: () => after(ui.unmount()) }
 }
 
 function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
@@ -77,7 +86,13 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.info', () => ({ value: { platform } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); sent.stdin = e.init?.stdin ?? e.stdin; return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
+  on('process.run', async (_: any, e: any) => {
+    [begun, open] = [begun + 1, open + 1]
+    sent.runs.push([...e.argv])
+    sent.stdin = e.init?.stdin ?? e.stdin
+    open--
+    return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } }
+  })
   on('fs.read', (_: any, e: any) => {
     if (e.path.replace(/\\/g, '/').endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: sent.version }) }
     if (sent.settings !== null && e.path.endsWith('settings.json')) return { value: sent.settings }
@@ -133,7 +148,7 @@ test('on Linux the pane says where it works, and starts nothing', async ($, on) 
     await start($)
     const ui = await mount($, { ...PANE, surface: 'desktop' })
     await clock.advance(9000)
-    expect(await ui.find({ type: 'Text', text: /works on Windows and macOS only/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /works on Windows and macOS only/ })).toBeDefined()
     expect(sent.runs.length).toBe(0)
     await ui.unmount()
   }
@@ -173,7 +188,7 @@ test('the settings keep the panes closed at the start and the background away', 
     expect([settings, [...sent.panes].sort()]).toEqual([settings, [...panes].sort()])
     const ui = await mount($, { ...PANE, surface: 'desktop' })
     await clock.advance(3000)
-    expect(await ui.find({ key: 'sound' })).toBeDefined()
+    expect(await ui.see({ key: 'sound' })).toBeDefined()
     expect([settings, (await ui.findAll({ type: 'Svg' })).some((x: any) => x.props.alt === 'Slow lights and stars')]).toEqual([settings, moves])
     await ui.unmount()
   }
@@ -192,23 +207,23 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
     const ui = await mount($, { ...PANE, surface })
     await clock.advance(3000)
     await clock.advance(3000)
-    expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Needs your OK: Push the branch' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /You are here/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Today 123K tokens written/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /5 hours 62%, at this pace it runs out .*\d\d:\d\d, resets/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Week 49%, resets .*\d\d:\d\d/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Step 3 of 5: Build it/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'CI failed: Tests' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'feat/orders' })).toBeDefined()
-    expect(await ui.find({ type: 'Link' })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: 'Needs your OK: Push the branch' })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /You are here/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /Today 123K tokens written/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /5 hours 62%, at this pace it runs out .*\d\d:\d\d, resets/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /Week 49%, resets .*\d\d:\d\d/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /Step 3 of 5: Build it/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: 'CI failed: Tests' })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: 'feat/orders' })).toBeDefined()
+    expect(await ui.see({ type: 'Link' })).toBeDefined()
     await ui.press({ key: 'sound' })
     expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/sound')
     sent.refuse = true
     await ui.press({ key: 'sound' })
     expect([sent.toasts.pop(), sent.opened.pop()]).toEqual(["Can't read settings.json", 'http://127.0.0.1:4600/api/sound'])
     sent.refuse = false
-    if (surface === 'desktop') expect(await ui.find({ type: 'Svg' })).toBeDefined()
+    if (surface === 'desktop') expect(await ui.see({ type: 'Svg' })).toBeDefined()
     expect(await ui.find({ key: 's:term', type: 'Button' })).toBeUndefined() // a terminal session has no link
     expect(await ui.find({ key: 's:me', type: 'Button' })).toBeUndefined()
     await ui.press({ key: 's:other' })
@@ -223,8 +238,8 @@ test('a robot gets a name, shows its helpers, and stays when it sleeps', async (
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: 'reviewer: Check the diff' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Sleeper/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'reviewer: Check the diff' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^Sleeper/ })).toBeDefined()
   await ui.press({ key: 'rename:local_other' })
   await ui.input({ key: 'name:local_other', text: 'Memi' })
   expect(sent.decided).toEqual([['name', { robot: 'local_other', name: 'Memi' }]])
@@ -239,12 +254,12 @@ test('to-dos open per project, are given to a robot, and start there', async ($,
   await clock.advance(6000)
   expect(await ui.find({ key: 'give:2' })).toBeUndefined() // closed at first
   await ui.press({ key: 'p:web-shop' })
-  expect(await ui.find({ key: 'give:5' })).toBeDefined()
+  expect(await ui.see({ key: 'give:5' })).toBeDefined()
   expect(await ui.find({ key: 'give:7' })).toBeUndefined()
   await ui.press({ key: 'all' })
-  expect(await ui.find({ key: 'give:7' })).toBeDefined()
-  expect(await ui.find({ key: 'give:233' })).toBeDefined() // waits for someone else, and says so
-  expect(await ui.find({ type: 'Text', text: 'Waiting' })).toBeDefined()
+  expect(await ui.see({ key: 'give:7' })).toBeDefined()
+  expect(await ui.see({ key: 'give:233' })).toBeDefined() // waits for someone else, and says so
+  expect(await ui.see({ type: 'Text', text: 'Waiting' })).toBeDefined()
   await ui.press({ key: 'give:2' })
   for (const key of ['to:local_other', 'to:term', 'to:local_zz']) expect(await ui.find({ key })).toBeUndefined() // other projects
   await ui.press({ key: 'to:local_me' })
@@ -264,9 +279,9 @@ test('a given to-do leaves the list, and Take back is on its robot unless that w
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Button', text: 'web-shop 1' })).toBeDefined() // counts only what is left to give
+  expect(await ui.see({ type: 'Button', text: 'web-shop 1' })).toBeDefined() // counts only what is left to give
   await ui.press({ key: 'p:web-shop' })
-  expect(await ui.find({ key: 'give:2' })).toBeDefined()
+  expect(await ui.see({ key: 'give:2' })).toBeDefined()
   expect(await ui.find({ key: 'give:1' })).toBeUndefined()
   for (const [state, can] of [['todo', true], ['sent', false], ['working', false], ['needs', false], ['paused', true], ['failed', true], ['asks', true], ['finished', true]] as const) {
     now = state
@@ -277,11 +292,11 @@ test('a given to-do leaves the list, and Take back is on its robot unless that w
   expect(sent.decided).toEqual([['assign', { task: 1, robot: null }]])
   now = status = 'waiting' // for someone else: the list shows it too
   await clock.advance(6000)
-  expect(await ui.find({ key: 'back:1' })).toBeDefined()
+  expect(await ui.see({ key: 'back:1' })).toBeDefined()
   now = status = 'todo'
   robot = 'local_closed' // no such robot any more
   await clock.advance(6000)
-  expect(await ui.find({ key: 'give:1' })).toBeDefined()
+  expect(await ui.see({ key: 'give:1' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -294,7 +309,7 @@ test('a started to-do says what its robot does, and Start is gone meanwhile', as
   for (const [state, says, canStart] of [['todo', 'To do', true], ['sent', 'Starting…', false], ['working', 'Working on it', false], ['needs', 'Needs you', false], ['paused', 'Stopped, your turn', true], ['failed', 'Stopped on an error', true], ['doing', 'In progress', true]] as const) {
     now = state
     await clock.advance(6000)
-    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: says })).toBeDefined()
     for (const key of ['go:1', 'go:2']) expect(!!(await ui.find({ key }))).toBe(canStart) // a busy robot starts nothing else
   }
   await ui.unmount()
@@ -309,11 +324,11 @@ test('a to-do says why its robot stopped, and points to the session instead of C
   for (const [state, reason, says] of [['waiting', 'the macOS check', 'Waiting'], ['asks', 'Which colour?', 'Needs your answer'], ['finished', null, 'Finished, have a look']] as const) {
     now = state; why = reason
     await clock.advance(6000)
-    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
-    if (reason) expect(await ui.find({ type: 'Text', text: reason })).toBeDefined()
-    expect(await ui.find({ key: 'see:1' })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: says })).toBeDefined()
+    if (reason) expect(await ui.see({ type: 'Text', text: reason })).toBeDefined()
+    expect(await ui.see({ key: 'see:1' })).toBeDefined()
     expect(await ui.find({ key: 'go:1' })).toBeUndefined()
-    expect(await ui.find({ key: 'go:2' })).toBeDefined() // it is free for another one meanwhile
+    expect(await ui.see({ key: 'go:2' })).toBeDefined() // it is free for another one meanwhile
   }
   await ui.unmount()
 })
@@ -334,8 +349,8 @@ test('a to-do shows its labels and goes off the board only after a second press'
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: 'High priority' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Low impact' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'High priority' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'Low impact' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Medium priority' })).toBeUndefined()
   await ui.press({ key: 'del:1' })
   await ui.press({ key: 'stay:1' })
@@ -362,11 +377,11 @@ test('a robot that waits for something else does not say it is your turn', async
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: 'Waiting' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'Waiting' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Done, your turn' })).toBeUndefined()
   waits = false
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: 'Done, your turn' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'Done, your turn' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -377,10 +392,10 @@ test('Review asks what to look for, and only a free robot of a project has it', 
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   await ui.press({ key: 'review:local_me' })
-  for (const name of ['Bugs & security', 'Speed & simpler code', 'Design & features', 'Everything']) expect(await ui.find({ type: 'Button', text: name })).toBeDefined()
+  for (const name of ['Bugs & security', 'Speed & simpler code', 'Design & features', 'Everything']) expect(await ui.see({ type: 'Button', text: name })).toBeDefined()
   await ui.press({ key: 'look:bugs' })
   expect(sent.decided).toEqual([['review', { robot: 'local_me', angle: 'bugs security tests' }]])
-  expect(await ui.find({ key: 'give:2' })).toBeDefined() // the project's to-dos are open for the finds
+  expect(await ui.see({ key: 'give:2' })).toBeDefined() // the project's to-dos are open for the finds
   for (const [s, h] of [['working', 'web-shop'], ['needs', 'web-shop'], ['resting', null]] as const) { // null: a folder elsewhere
     state = s; home = h
     await clock.advance(6000)
@@ -398,7 +413,7 @@ test('a to-do is not offered to a session in a folder that only has the same nam
   await ui.press({ key: 'give:2' })
   expect(await ui.find({ key: 'to:local_me' })).toBeUndefined()
   expect(await ui.find({ key: 'in:2' })).toBeUndefined() // the projects folder itself is no project either
-  expect(await ui.find({ type: 'Text', text: /no robot can take it/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /no robot can take it/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -408,8 +423,8 @@ test('an outdated session is named, and typing /reload-plugins is remembered', a
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: '1 of 3 sessions need /reload-plugins' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Type /reload-plugins there: tasks-mod, robots changed' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: '1 of 3 sessions need /reload-plugins' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'Type /reload-plugins there: tasks-mod, robots changed' })).toBeDefined()
   const first = sent.reports.at(-1).loadedAt
   await $.command.run({ command: 'reload-plugins' } as any)
   await clock.advance(6000)
@@ -422,13 +437,13 @@ test('resting robots take one line until you open them', async ($, on) => {
   await start($)
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /^Asleep · 1 to-do$/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^Asleep · 1 to-do$/ })).toBeDefined()
   expect(await ui.find({ key: 'm:9' })).toBeUndefined()
   expect(await ui.find({ key: 'more:local_other' })).toBeUndefined() // it needs you
   await ui.press({ key: 's:zz' })
   expect(sent.opened.pop()).toBe('http://127.0.0.1:4600/api/open?id=zz')
   await ui.press({ key: 'more:local_zz' })
-  expect(await ui.find({ key: 'rename:local_zz' })).toBeDefined()
+  expect(await ui.see({ key: 'rename:local_zz' })).toBeDefined()
   await ui.press({ key: 'less:local_zz' })
   expect(await ui.find({ key: 'rename:local_zz' })).toBeUndefined()
   await ui.unmount()
@@ -440,7 +455,7 @@ test('the context shows where it is known, and this session tells its own', asyn
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(6000)
   expect(sent.reports[0].context).toBe(41)
-  expect(await ui.find({ type: 'Text', text: '82%' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: '82%' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '0%' })).toBeUndefined()
   await ui.unmount()
 })
@@ -453,7 +468,7 @@ for (const pct of [79.9, 80]) test(`Start at ${pct}% of the 5 hours`, async ($, 
   await ui.press({ key: 'go:1' })
   if (pct >= 80) {
     expect(sent.decided).toEqual([])
-    expect(await ui.find({ type: 'Text', text: /^Your 5-hour limit is 80% used and resets .*\d\d:\d\d\.$/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /^Your 5-hour limit is 80% used and resets .*\d\d:\d\d\.$/ })).toBeDefined()
     await ui.press({ key: 'no:1' })
     expect(await ui.find({ key: 'yes:1' })).toBeUndefined()
     await ui.press({ key: 'go:1' })
@@ -478,14 +493,14 @@ test('a robot with several to-dos runs them as a queue', async ($, on) => {
   await ui.press({ key: 'less:local_other' })
   queue = { current: 1, left: 2, done: 0, held: null, note: 'Which colour?' }
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: 'Queue: #1 running, 2 to go, 0 done' })).toBeDefined() // a queue keeps its robot in full
-  expect(await ui.find({ type: 'Text', text: 'Which colour?' })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: 'Queue: #1 running, 2 to go, 0 done' })).toBeDefined() // a queue keeps its robot in full
+  expect(await ui.see({ type: 'Text', text: 'Which colour?' })).toBeDefined()
   expect(await ui.find({ key: 'go:1' })).toBeUndefined()
   expect(await ui.find({ key: 'anyway:local_other' })).toBeUndefined() // no limit holds it
   await ui.press({ key: 'skip:local_other' })
   queue = { current: null, left: 2, done: 1, held: '2026-12-29T00:30:00Z', note: 'Your weekly limit is 96% used. Goes on after it resets' }
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /Goes on after it resets \(.*\d\d:\d\d\)/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /Goes on after it resets \(.*\d\d:\d\d\)/ })).toBeDefined()
   await ui.press({ key: 'anyway:local_other' })
   await ui.press({ key: 'stop:local_other' })
   expect(sent.decided.slice(1).map(d => d[1].action)).toEqual(['skip', 'anyway', 'stop'])
@@ -547,7 +562,7 @@ test('a project whose robots all sleep still offers a new session', async ($, on
   await ui.press({ key: 'p:blog' })
   await ui.press({ key: 'give:30' })
   expect(JSON.stringify(await ui.find({ key: 'to:local_zz' }))).toContain('(asleep)')
-  expect(await ui.find({ key: 'in:30' })).toBeDefined()
+  expect(await ui.see({ key: 'in:30' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -597,7 +612,7 @@ test('a new session opens in a picked project, or with the folder picker', async
   expect(sent.decided).toEqual([['new', { folder: 'C:/projects/blog' }], ['new', { folder: '' }], ['project', { name: 'Bread shop' }], ['new', { folder: 'C:/projects/sudoku' }]])
   await ui.press({ key: 'p:gone' })
   await ui.press({ key: 'give:21' })
-  expect(await ui.find({ type: 'Text', text: /^The projects folder has no gone/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^The projects folder has no gone/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -669,14 +684,14 @@ test('a computer without Node is told so, until the server starts', async ($, on
   const ui = await mount($, { ...PANE, surface: 'desktop' })
   await clock.advance(30_000)
   expect(sent.runs.length).toBe(1)
-  expect(await ui.find({ type: 'Text', text: /It needs Node 20 or newer/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /It needs Node 20 or newer/ })).toBeDefined()
   sent.exitCode = 0
   await clock.advance(60_000)
   expect(sent.runs.length).toBe(2)
-  expect(await ui.find({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
   isUp = true
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -688,19 +703,19 @@ test('only its own server is believed: no prompt, no robots from another one', a
   for (const server of ['other', 'older'] as const) {
     sent.server = server
     await clock.advance(9000)
-    expect(await ui.find({ type: 'Text', text: /^Something else answers on port 4600/ })).toBeDefined()
+    expect(await ui.see({ type: 'Text', text: /^Something else answers on port 4600/ })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeUndefined()
   expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__queue_task', outcome: 'finished' } as any))).toContain('does not answer')
   expect([sent.prompts, sent.runs, sent.reports, [...new Set(sent.asked)]]).toEqual([[], [], [], ['/api/hello']]) // it is told nothing
   sent.key = '' // which anybody can know
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /holds no key/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /holds no key/ })).toBeDefined()
   expect(sent.reports).toEqual([])
   sent.key = KEY
   sent.server = 'ours'
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
   await settled()
   const heard = sent.prompts.length
   expect(heard).toBeGreaterThan(0)
@@ -726,7 +741,7 @@ test('without a key yet the server is started, which makes one', async ($, on) =
   expect([sent.runs.length, sent.reports.length]).toEqual([1, 0])
   sent.key = KEY
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -765,9 +780,9 @@ test('a stopped server is started once a minute, and only when the pane is drawn
   await clock.advance(30_000)
   expect(sent.runs.length).toBe(1)
   expect(sent.runs[0]!.join(' ')).toMatch(/server\.mjs/)
-  expect(await ui.find({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /Starting the dashboard server/ })).toBeDefined()
   isUp = true
   await clock.advance(6000)
-  expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
   await ui.unmount()
 })

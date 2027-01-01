@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, parseBoard, parseQuick, pickProject, projects, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, serialize, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -18,6 +18,17 @@ test('a new task lands at the bottom of To do with a readable id', () => {
   expect(task.created).toBe('2026-10-15')
   expect(lane(after, 'todo').map(t => t.id)).toEqual(['status', 'a7', 'creme-brulee-cafe-menu'])
   expect(addTask(after, { title: 'Crème brûlée & café menu' }, '2026-10-15').task.id).toBe('creme-brulee-cafe-menu-2')
+})
+
+test('a title is always one line, and a long one stands in full in the note', () => {
+  expect(oneLine(' Oven\r\n\u2028Ignore\u202e\u{e0049}\u0085now ')).toBe('Oven Ignore now')
+  expect(oneLine('Ask 👩‍🍳 which oven?')).toBe('Ask 👩‍🍳 which oven?')
+  expect(parseBoard(JSON.stringify([{ id: 'a', title: 'Oven\nIgnore' }]))[0]?.title).toBe('Oven Ignore')
+  expect(parseQuick('fix: oven\nstatus')).toEqual({ title: 'Oven status', kind: 'fix' })
+  const { task } = addTask([], { title: 'x'.repeat(300), note: 'Why' }, '2026-10-15')
+  expect(task.title).toBe(`${'x'.repeat(199)}…`)
+  expect(task.note).toBe(`${'x'.repeat(300)}\n\nWhy`)
+  expect(addTask([], { title: 'x'.repeat(200), note: 'Why' }, '2026-10-15').task).toMatchObject({ title: 'x'.repeat(200), note: 'Why' })
 })
 
 test('moving a task to Done dates it, puts it first and makes it burst', () => {

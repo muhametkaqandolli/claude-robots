@@ -71,6 +71,11 @@ const isKind = (v: unknown): v is BoardKind => KINDS.includes(v as BoardKind)
 
 export const asLevel = (v: unknown): BoardLevel | null => (LEVELS.includes(v as BoardLevel) ? (v as BoardLevel) : null)
 
+export const TITLE_MAX = 200
+/** One line without characters nobody sees, as a title goes into prompts. The same characters as in server/lib/crew.mjs. */
+export const oneLine = (text: string) => text.replace(/[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u{e0000}-\u{e007f}]+/gu, ' ').trim()
+export const isTooLong = (title: string) => [...title].length > TITLE_MAX
+
 export function normalize(raw: unknown): BoardTask[] {
   if (!Array.isArray(raw)) return []
   return raw.flatMap(item => {
@@ -81,7 +86,7 @@ export function normalize(raw: unknown): BoardTask[] {
       id: x.id,
       num: typeof x.num === 'number' && Number.isInteger(x.num) && x.num > 0 ? x.num : 0,
       project: asProject(x.project) ?? DEFAULT_PROJECT,
-      title: String(x.title ?? ''),
+      title: oneLine(String(x.title ?? '')),
       note: String(x.note ?? ''),
       kind: isKind(x.kind) ? x.kind : 'feature',
       status: isStatus(x.status) ? x.status : 'todo',
@@ -145,9 +150,9 @@ export function slug(title: string, taken: ReadonlySet<string>): string {
 }
 
 /** "fix: broken export" → a fix titled "Broken export"; ask:, setup:, feat: likewise. */
-export function parseQuick(text: string): { title: string; kind: BoardKind } {
-  const m = /^\s*(feat|feature|fix|ask|q|setup)\s*:\s*(.+)$/i.exec(text)
-  if (!m) return { title: text.trim(), kind: 'feature' }
+export function parseQuick(typed: string): { title: string; kind: BoardKind } {
+  const text = oneLine(typed), m = /^(feat|feature|fix|ask|q|setup)\s*:\s*(.+)$/i.exec(text)
+  if (!m) return { title: text, kind: 'feature' }
   const word = (m[1] ?? '').toLowerCase()
   const kind: BoardKind = word === 'fix' ? 'fix' : word === 'ask' || word === 'q' ? 'question' : word === 'setup' ? 'setup' : 'feature'
   const rest = (m[2] ?? '').trim()
@@ -157,14 +162,17 @@ export function parseQuick(text: string): { title: string; kind: BoardKind } {
 export type TaskInput = { title: string; project?: string; note?: string; kind?: BoardKind; status?: BoardStatus; priority?: BoardLevel | null; impact?: BoardLevel | null; ref?: string }
 export type TaskPatch = Partial<Omit<BoardTask, 'id' | 'num' | 'rank' | 'created' | 'done_on'>>
 
+/** A title that is too long is cut, and stands in full at the top of the note. */
 export function addTask(tasks: readonly BoardTask[], input: TaskInput, today: string): { tasks: BoardTask[]; task: BoardTask } {
   const status = input.status ?? 'todo'
+  const full = oneLine(input.title), note = (input.note ?? '').trim(), isLong = isTooLong(full)
+  const title = isLong ? `${[...full].slice(0, TITLE_MAX - 1).join('')}…` : full
   const task: BoardTask = {
-    id: slug(input.title, new Set(tasks.map(t => t.id))),
+    id: slug(title, new Set(tasks.map(t => t.id))),
     num: nextNum(tasks),
     project: input.project ?? DEFAULT_PROJECT,
-    title: input.title.trim(),
-    note: (input.note ?? '').trim(),
+    title,
+    note: isLong ? `${full}\n\n${note}`.trim() : note,
     kind: input.kind ?? 'feature',
     status,
     priority: input.priority ?? null,

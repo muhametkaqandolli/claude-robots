@@ -142,6 +142,7 @@ test('a session in a new project folder shows that project and files new tasks u
 
   await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Hint button' })
   await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Oven bug', project: 'bakery' })
+  for (const title of ['x'.repeat(201), ' \n ']) expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__task_update', id: '1', title } as any))).toMatch(/at most 200|needs a title/)
   expect(board().find(t => t.id === 'hint-button')?.project).toBe('sudoku')
   expect(board().find(t => t.id === 'oven-bug')?.project).toBe('bakery')
   expect(await ui.find({ key: 't:hint-button' })).toBeDefined()

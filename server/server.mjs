@@ -3,7 +3,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Logs } from './lib/logs.mjs';
 import { stats } from './lib/stats.mjs';
@@ -16,6 +16,7 @@ import { Guard, pageOf, readKey } from './lib/key.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
+import { isOwnPath, openLink, playSound } from './lib/system.mjs';
 import { isNewer, VERSION } from './lib/version.mjs';
 import { robotFile, STATES } from './public/robot.js';
 
@@ -24,10 +25,6 @@ const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
 const SKILL = path.join(path.dirname(PUBLIC), '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
 const SCAN_MS = 2000;
 
-// Through Windows, since some browsers, the Claude app's own pane too, don't follow claude:// links.
-// Not explorer.exe: it splits a link at "=" and opens the Documents folder instead.
-const openLink = (link) => spawn('rundll32.exe', ['url.dll,FileProtocolHandler', link], { stdio: 'ignore' }).on('error', (e) => console.error('Opening the session failed:', e.message));
-
 /** The body of a small request; null when it is too long. */
 async function bodyOf(req) {
   const parts = [];
@@ -35,10 +32,6 @@ async function bodyOf(req) {
   for await (const part of req) { if ((size += part.length) > 32_768) return null; parts.push(part); }
   return Buffer.concat(parts).toString('utf8');
 }
-
-// One short Windows sound, played here so that it is heard once and not once per session.
-const SOUNDS = { needs: 'Windows Notify System Generic', failed: 'Windows Notify System Generic', limit: 'Windows Notify System Generic', done: 'Windows Notify Calendar' };
-const playSound = (kind) => spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${SOUNDS[kind]}.wav").PlaySync()`], { stdio: 'ignore', windowsHide: true }).on('error', (e) => console.error('The sound failed:', e.message));
 
 /** `key`: what readKey() gives. `quit`: ends this server for a newer one; without it nobody can. */
 export function createServer({ key: secret, version = VERSION, quit = null, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
@@ -191,8 +184,8 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
         const folder = json()?.folder;
         if (folder === '') { newSession(); return send(204, 'text/plain'); } // the app's own folder picker
         // only a folder on this computer's own drives
-        const there = typeof folder === 'string' && /^[a-z]:[\\/]/i.test(folder) && await fs.stat(folder).then((s) => s.isDirectory(), () => false);
-        if (!there) return send(400, 'text/plain', 'No such folder. Give its full path, like C:/work/app');
+        const there = typeof folder === 'string' && isOwnPath(folder) && await fs.stat(folder).then((s) => s.isDirectory(), () => false);
+        if (!there) return send(400, 'text/plain', `No such folder. Give its full path, like ${process.platform === 'win32' ? 'C:' : ''}/work/app`);
         newSession(folder);
         return send(204, 'text/plain');
       }
@@ -267,7 +260,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
   const place = readPlace(), key = await readKey(place.key);
   const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen
-  const open = (page) => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [`${url}/#${page}`], { stdio: 'ignore' }); };
+  const open = (page) => { if (process.argv.includes('--open')) openLink(`${url}/#${page}`); };
   const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0; // only the mod starts it so
   const { server, idleFor, page } = createServer({ ...place, key, quit: minutes > 0 ? () => process.exit(0) : null });
   server.on('error', async (e) => {

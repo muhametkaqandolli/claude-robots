@@ -59,7 +59,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', (_: any, e: any) => { sent.panes.push(e.id); return { value: { isPlaced: true } } })
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -77,7 +77,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.info', () => ({ value: { platform } }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000, percent: 41 }, rateLimits: LIMITS } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
-  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
+  on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); sent.stdin = e.init?.stdin ?? e.stdin; return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
   on('fs.read', (_: any, e: any) => {
     if (e.path.replace(/\\/g, '/').endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: sent.version }) }
     if (sent.settings !== null && e.path.endsWith('settings.json')) return { value: sent.settings }
@@ -126,17 +126,33 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
 }
 const start = ($: any) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-test('on another system the pane says it needs Windows, and starts nothing', async ($, on) => {
+test('on Linux the pane says where it works, and starts nothing', async ($, on) => {
   const { clock, sent } = world(on, () => false)
-  for (const system of ['macos', 'linux', 'wsl']) {
+  for (const system of ['linux', 'wsl']) {
     platform = system
     await start($)
     const ui = await mount($, { ...PANE, surface: 'desktop' })
     await clock.advance(9000)
-    expect(await ui.find({ type: 'Text', text: /works on Windows only/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /works on Windows and macOS only/ })).toBeDefined()
     expect(sent.runs.length).toBe(0)
     await ui.unmount()
   }
+  platform = 'windows'
+})
+
+test('on a Mac the pane starts the server and opens the page, without the key among the arguments', async ($, on) => {
+  let isUp = false
+  const { clock, sent } = world(on, () => isUp)
+  platform = 'macos'
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(6000)
+  expect([sent.runs.length, sent.runs[0]![0], sent.runs[0]!.at(-1)]).toEqual([1, '/bin/sh', expect.stringMatching(/\/server\/server\.mjs$/)])
+  isUp = true
+  await clock.advance(6000)
+  await ui.press({ key: 'page' })
+  expect([sent.runs.at(-1), sent.stdin]).toEqual([['/usr/bin/osascript', '-'], `open location "http://127.0.0.1:4600/#${'cd'.repeat(32)}"\n`])
+  await ui.unmount()
   platform = 'windows'
 })
 

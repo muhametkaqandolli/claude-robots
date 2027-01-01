@@ -12,6 +12,7 @@ const MAX = 8 * 1024 * 1024;
 
 /** The types inside the program, or null. */
 export function findTypes(program) {
+  if (!zlib.zstdDecompressSync) throw new Error('Needs Node 22.15 or newer, which can read zstd.');
   for (let i = program.indexOf(START); i >= 0; i = program.indexOf(START, i + 1)) {
     let text;
     try { text = zlib.zstdDecompressSync(program.subarray(i, i + MAX), { maxOutputLength: MAX }).toString('utf8'); } catch { continue; } // the four bytes by chance, or something bigger

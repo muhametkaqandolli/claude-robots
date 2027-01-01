@@ -625,6 +625,39 @@ test('names keep a robot while it sleeps, and tasks follow the board', async (t)
   c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
 });
 
+test('a damaged crew.json is kept under another name before anything is written', async (t) => {
+  const { dir } = await setup({}, t), file = path.join(dir, 'crew.json'), robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', home: null, link: 'claude://1' };
+  const quiet = console.error; console.error = () => {}; t.after(() => { console.error = quiet; });
+  const open = async () => { const c = new Crew({ file, board: path.join(dir, 'none.json') }); await c.load(); return c; };
+  const kept = async () => (await fs.readdir(dir)).filter((n) => n.startsWith('crew.damaged-')).sort();
+  const broken = ['{"robots": {"local_1": {"name": "Me', '', 'null', '[]', '{"robots":[]}', '{"robots":{"local_1":null}}', '{"queues":{"local_1":7}}', '{"tasks":{"1":{}}}'];
+  for (const [i, text] of broken.entries()) {
+    await fs.writeFile(file, text);
+    const c = await open();
+    assert.equal(c.name('local_1'), null);
+    await c.rename(robot, 'Memi');
+    assert.equal((await open()).name('local_1'), 'Memi', 'it goes on with a new file');
+    assert.equal((await kept()).length, i + 1, text);
+  }
+  assert.deepEqual((await Promise.all((await kept()).map((n) => fs.readFile(path.join(dir, n), 'utf8')))).sort(), [...broken].sort(), 'each with all it held');
+  await fs.rm(file); await open(); for (const fine of ['{}', '{"version":2,"robots":{},"seen":{"1":0}}']) { await fs.writeFile(file, fine); await open(); }
+  assert.equal((await kept()).length, broken.length, 'none yet, an empty one or one with more in it is not damaged');
+});
+
+test('a crew.json that can neither be read nor moved is never written over', async (t) => {
+  const { dir } = await setup({}, t), file = path.join(dir, 'crew.json'), robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', home: null, link: 'claude://1' };
+  const quiet = console.error; console.error = () => {}; t.after(() => { console.error = quiet; });
+  await fs.writeFile(file, 'half');
+  const { rename } = fs; let isShut = true;
+  t.mock.method(fs, 'rename', async (from, to) => { if (isShut && from === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return rename(from, to); });
+  const c = new Crew({ file, board: path.join(dir, 'none.json') }); await c.load();
+  await c.rename(robot, 'Memi');
+  assert.equal(await fs.readFile(file, 'utf8'), 'half');
+  isShut = false; await c.save();
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).robots.local_1.name, 'Memi', 'saved once the old one could be moved');
+  assert.equal((await fs.readdir(dir)).filter((n) => n.startsWith('crew.damaged-')).length, 1);
+});
+
 test('a task is given, started and handed to its session once; subagents show until they finish', async (t) => {
   const board = { tasks: [{ id: 't7', num: 7, project: 'web-shop', title: 'Fix it', status: 'todo', rank: 1 }] };
   const sub = (id, meta) => ({ [`projects/p/app/subagents/agent-${id}.jsonl`]: [answer(id, NOW)], [`projects/p/app/subagents/agent-${id}.meta.json`]: JSON.stringify(meta) });

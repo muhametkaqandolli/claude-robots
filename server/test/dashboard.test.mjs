@@ -12,8 +12,8 @@ import { Alerts } from '../lib/alerts.mjs';
 import { runsOutAt } from '../lib/forecast.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
-import { lane, parseBoard } from '../../hooks/board.ts';
-import { Crew, goOnPrompt, nowOf, taskPrompt, titleOf } from '../lib/crew.mjs';
+import { homeProject, lane, parseBoard } from '../../hooks/board.ts';
+import { Crew, fits, goOnPrompt, nowOf, taskPrompt, titleOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
@@ -803,7 +803,7 @@ test('both panes read the same tasks from a board and put them in the same order
     'the same place twice': [3, 1, 2].map((num) => task(`r${num}`, { num })),
     'odd ranks': ['x', null, undefined, 5, -5].map((rank, i) => task(`o${i}`, { num: i + 1, rank })),
     'missing, double and odd numbers': [undefined, 4, 4, 0, -1, 1.5, '7'].map((num, i) => task(`n${i}`, { num })),
-    'odd projects': ['Web-Shop', ' bakery ', '../x', '', 7, undefined].map((project, i) => task(`p${i}`, { num: i + 1, project })),
+    'odd projects': ['My App', 'Bäckerei (neu)', 'a\nb', 'a\u202eb', '.git', 'Web-Shop', ' bakery ', '../x', '', 7, undefined].map((project, i) => task(`p${i}`, { num: i + 1, project })),
     'odd titles and ids': [task('a', { num: 1, title: ' two\nlines ' }), task('b', { num: 2, title: undefined }), task('', { num: 3 }), task(5, { num: 4 }), null, 'x', { num: 6, title: 'No id' }],
   };
   const boards = Object.entries(cases).map(([name, tasks]) => [name, { tasks }]);
@@ -857,15 +857,16 @@ test('a task that a session starts itself goes to its robot', async (t) => {
 test('a task goes only to a session in its own project folder', async (t) => {
   const task = (num, project) => ({ id: `t${num}`, num, project, title: `T${num}`, status: 'todo', rank: num });
   const session = (id, cwd) => ({ [`sessions/${id}.json`]: JSON.stringify({ pid: process.pid, sessionId: `s${id}`, cwd, startedAt: 1, statusUpdatedAt: 1, status: 'idle', hostSessionId: `local_${id}` }) });
-  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'web-shop'), task(2, 'web-shop'), task(3, 'bakery'), task(4, 'general'), task(5, 'web-shop')] }),
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1, 'web-shop'), task(2, 'web-shop'), task(3, 'bakery'), task(4, 'general'), task(5, 'web-shop'), task(6, 'my app')] }),
     'crew.json': JSON.stringify({ robots: {}, tasks: { 1: 'local_1', 5: 'local_4' } }), // given before the rule
-    ...session(1, 'C:\\projects'), ...session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1'), ...session(3, 'C:\\projects\\bakery'), ...session(4, 'D:\\old\\web-shop'), ...session(5, 'D:\\old\\general') }, t);
+    ...session(1, 'C:\\projects'), ...session(2, 'C:\\projects\\Web-Shop\\.claude\\worktrees\\fix-1'), ...session(3, 'C:\\projects\\bakery'), ...session(4, 'D:\\old\\web-shop'), ...session(5, 'D:\\old\\general'), ...session(6, 'C:\\projects\\My App') }, t);
   const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json') });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
   const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
   const r = await (await post('report', { session: 's1', waiting: [], limits: null })).json();
   assert.deepEqual([1, 5].map((n) => r.tasks.find((x) => x.num === n).robot), [null, null]);
-  assert.deepEqual(r.sessions.map((s) => [s.id, s.project, s.home]).sort(), [['s1', 'general', null], ['s2', 'Web-Shop', 'Web-Shop'], ['s3', 'bakery', 'bakery'], ['s4', 'web-shop', null], ['s5', 'general', null]]);
+  assert.deepEqual(r.sessions.map((s) => [s.id, s.project, s.home]).sort(), [['s1', 'general', null], ['s2', 'Web-Shop', 'Web-Shop'], ['s3', 'bakery', 'bakery'], ['s4', 'web-shop', null], ['s5', 'general', null], ['s6', 'My App', 'My App']]);
+  assert.equal((await post('assign', { task: 6, robot: 'local_6' })).status, 204, 'a folder with a space');
   // the pane takes the answer as it is
   const whole = (x, keys) => assert.deepEqual(keys.split(' ').filter((k) => x[k] === undefined), [], JSON.stringify(x));
   whole(r, 'sessions tasks folders today limits tight sound alerts prompt');
@@ -873,7 +874,7 @@ test('a task goes only to a session in its own project folder', async (t) => {
   await post('name', { robot: 'local_2', name: 'Memi' });
   await fs.rm(path.join(dir, 'sessions/2.json')); // it sleeps
   const all = (await (await post('report', { session: 's1', waiting: [], limits: null })).json()).sessions;
-  assert.deepEqual([all.length, all.filter((s) => s.asleep).map((s) => s.home)], [5, ['Web-Shop']]);
+  assert.deepEqual([all.length, all.filter((s) => s.asleep).map((s) => s.home)], [6, ['Web-Shop']]);
   for (const x of all) whole(x, 'id key name asleep helpers reload context queue title project home state waits doing link step pr branch');
   assert.equal((await post('gone', { robot: 'local_3' })).status, 409, 'it runs');
   await fs.rm(path.join(dir, 'sessions/3.json')); // it sleeps too, without a name
@@ -969,6 +970,17 @@ test('a session is at home only in a project folder itself, not in one of the sa
   const home = (cwd) => homeOf(cwd, 'C:/projects', 'C:/Users/me/.claude/mods');
   assert.deepEqual(['C:\\projects\\web-shop', 'c:/Projects/web-shop/', 'C:\\projects\\web-shop\\.claude\\worktrees\\fix-1', 'C:\\Users\\me\\.claude\\mods', 'C:\\Users\\me\\.claude\\mods\\robots'].map(home), ['web-shop', 'web-shop', 'web-shop', 'mods', 'mods']);
   assert.deepEqual(['D:\\old\\web-shop', 'C:\\projects-old\\web-shop', 'C:\\projects', 'C:\\projects\\', 'D:\\x\\.claude\\mods', 'D:\\old\\general', 'C:\\Temp\\web-shop', '', undefined].map(home), Array(9).fill(null));
+});
+
+test('a folder gives the same project on the board and in the server, whatever its name', () => {
+  const yes = ['web-shop', 'Web-Shop', 'My App', 'my.app', '_old', 'app (1)', "Baker's + Co", 'Bäckerei', 'Çka ka të re', '2026', '面包店', 'x'.repeat(100)];
+  const no = ['.hidden', 'a\nb', 'a\u202eb', 'a\u200bb', 'x'.repeat(101)]; // it goes into prompts: one short line
+  for (const name of [...yes, ...no]) {
+    const cwd = `C:\\projects\\${name}\\src`, home = homeOf(cwd, 'C:/projects'), want = yes.includes(name) ? name.toLowerCase() : undefined;
+    assert.deepEqual([homeProject(cwd, 'C:/projects'), home?.toLowerCase()], [want, want], name);
+    const [task] = parseBoard(JSON.stringify([{ id: 'a', title: 'A', num: 1, project: name }])); // and the board keeps it
+    assert.deepEqual([task.project, fits(task, { home })], [want ?? 'general', !!want], name);
+  }
 });
 
 test('a git worktree beside its repo counts as that repo, a folder that only looks like one does not', async (t) => {

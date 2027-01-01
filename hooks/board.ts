@@ -21,11 +21,12 @@ export const KIND_TAG: Record<BoardKind, string> = {
 /** The project of a task that names none. */
 export const DEFAULT_PROJECT = 'general'
 
-/** A project name as the board keeps it ("web-shop"), or undefined for one it cannot. */
+/** A project name as the board keeps it: a folder's name in small letters ("web-shop", "my app"), or undefined for one it cannot.
+ *  It goes into prompts, so it is one short line, as a title is. The same as `projectName` in server/lib/crew.mjs. */
 export function asProject(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined
   const name = v.trim().toLowerCase()
-  return /^[a-z0-9][a-z0-9._-]*$/.test(name) ? name : undefined
+  return name && name.length <= 100 && oneLine(name) === name && !/^\.|[\\/:*?"<>|]/.test(name) ? name : undefined
 }
 
 /**

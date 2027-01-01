@@ -17,19 +17,22 @@ export function titleOf(text) {
 /** The board's open tasks, in the order both panes show. Reads the file as hooks/board.ts does, which writes it: a test holds the two together. */
 function openTasks(text) {
   const d = JSON.parse(text), list = Array.isArray(d) ? d : d?.tasks;
-  const all = (Array.isArray(list) ? list : []).filter((t) => t?.id && typeof t.id === 'string').map((t) => {
-    const project = typeof t.project === 'string' ? t.project.trim().toLowerCase() : '';
-    return {
-      num: Number.isInteger(t.num) && t.num > 0 ? t.num : 0, project: /^[a-z0-9][a-z0-9._-]*$/.test(project) ? project : 'general', title: titleOf(String(t.title ?? '')),
-      status: t.status === 'done' || OPEN.includes(t.status) ? t.status : 'todo', priority: level(t.priority), impact: level(t.impact), rank: Number.isFinite(t.rank) ? t.rank : 0,
-    };
-  });
+  const all = (Array.isArray(list) ? list : []).filter((t) => t?.id && typeof t.id === 'string').map((t) => ({
+    num: Number.isInteger(t.num) && t.num > 0 ? t.num : 0, project: projectName(t.project) ?? 'general', title: titleOf(String(t.title ?? '')),
+    status: t.status === 'done' || OPEN.includes(t.status) ? t.status : 'todo', priority: level(t.priority), impact: level(t.impact), rank: Number.isFinite(t.rank) ? t.rank : 0,
+  }));
   const seen = new Set();
   let free = Math.max(0, Number.isSafeInteger(d?.last) ? d.last : 0, ...all.map((t) => t.num)) + 1;
   for (const t of all) { if (!t.num || seen.has(t.num)) t.num = free++; else seen.add(t.num); }
   return all.filter((t) => t.status !== 'done')
     .sort((a, b) => OPEN.indexOf(a.status) - OPEN.indexOf(b.status) || weight(a.priority) - weight(b.priority) || weight(a.impact) - weight(b.impact) || a.rank - b.rank)
     .map(({ rank, ...t }) => t);
+}
+
+/** A project name as the board keeps it: a folder's name in small letters, or null for one it cannot. The same as `asProject` in hooks/board.ts. */
+export function projectName(v) {
+  const name = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return name && name.length <= 100 && titleOf(name) === name && !/^\.|[\\/:*?"<>|]/.test(name) ? name : null;
 }
 
 const KEEP_MS = 3 * 24 * 3600e3; // a sleeping robot without a name or a to-do stays so long

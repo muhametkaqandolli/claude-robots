@@ -110,7 +110,7 @@ test('each task belongs to a project: general unless it says, and the pane falls
   const tasks = parseBoard(JSON.stringify([
     { id: 'a7', title: 'A7', num: 1 },
     { id: 'about', title: 'About page', num: 2, project: ' Web-Shop ' },
-    { id: 'odd', title: 'Odd', num: 3, project: 'no spaces allowed' },
+    { id: 'odd', title: 'Odd', num: 3, project: 'no/slashes allowed' },
   ]))
   expect(tasks.map(t => t.project)).toEqual(['general', 'web-shop', 'general'])
   expect(projects(tasks)).toEqual(['general', 'web-shop'])

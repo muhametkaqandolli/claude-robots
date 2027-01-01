@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, normalize, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, serialize, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -47,6 +47,13 @@ test('next up is the task in progress, else the top of To do', () => {
   const tasks = parseBoard(BOARD)
   expect(nextUp(tasks)?.id).toBe('status')
   expect(nextUp(updateTask(tasks, 'a7', { status: 'doing' }, '2026-10-15'))?.id).toBe('a7')
+})
+
+test('the next task is the most important one, and within the same labels the topmost', () => {
+  const t = (id: string, rank: number, priority?: string, impact?: string) => ({ id, title: id, rank, priority, impact })
+  const tasks = normalize([t('low', 1, 'low', 'high'), t('plain', 2), t('lower', 9, 'high', 'low'), t('second', 8, 'high', 'high'), t('first', 7, 'high', 'high')])
+  expect(lane(tasks, 'todo').map(x => x.id)).toEqual(['first', 'second', 'lower', 'plain', 'low'])
+  expect(nextUp(tasks)?.id).toBe('first')
 })
 
 test('the number of a deleted task is never given again', () => {

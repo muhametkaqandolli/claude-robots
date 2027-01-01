@@ -267,7 +267,7 @@ test('a session in a new project folder shows that project and files new tasks u
 
 /** A board that other sessions write too: `meanwhile` runs once, right after this session's next read. */
 function shared(on: any, text: string) {
-  const file = { text, version: 1, meanwhile: null as null | (() => void) }
+  const file = { text, version: 1, meanwhile: null as null | (() => void), toasts: [] as string[] }
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   on('fs.exists', () => ({ value: true }))
   on('fs.read', (_: any, e: any) => {
@@ -285,7 +285,10 @@ function shared(on: any, text: string) {
   })
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: file.version, version: file.version, isLink: false } }))
   on('ui.status', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_: any, e: any) => {
+    file.toasts.push(e.text)
+    return { value: undefined }
+  })
   return file
 }
 
@@ -372,6 +375,60 @@ test('a board that is still being written is read again, never replaced', async 
   await clock.advance(10_000)
   expect(await refused).toContain('Could not write the board file')
   expect(file.text).toBe(broken)
+})
+
+test('a board file the mod does not understand is left alone, and the pane says why', async ($, on) => {
+  const clock = mock.clock(on)
+  const file = shared(on, START)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'board' } }))
+  on('tool.register', ($: any, e: any) => ({ value: { tool: `mcp__robots__${e.name}` } }))
+  on('session.root', () => ({ value: 'C:\\Users\\me' }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: 'C:\\Users\\me', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  const banner = () => ui.find({ type: 'Text', text: /Can't use the board file/ })
+  const tool = async (name: string, more: object) => {
+    const said = $.tool.call({ tool: `mcp__robots__${name}`, ...more } as any).then(JSON.stringify, String)
+    await clock.advance(3000)
+    return await said
+  }
+  const good = file.version, tasks = JSON.parse(START).tasks
+  for (const [text, why] of [
+    ['{"columns":[{"name":"To do","cards":["Mine"]}]}', 'no list of tasks'],
+    ['{"tasks":{"a7":{"title":"Mine"}}}', 'no list of tasks'],
+    ['null', 'no list of tasks'],
+    [JSON.stringify({ version: 2, tasks }), 'a format this version does not know'],
+    [JSON.stringify({ version: 1, tasks: [...tasks, { title: 'By hand' }] }), 'Task 4 in its list has no id'],
+    [JSON.stringify({ version: 1, tasks: [null, ...tasks] }), 'Task 1 in its list has no id'],
+    [START.slice(0, 40), 'not valid JSON'],
+  ] as const) {
+    file.text = text
+    file.version++
+    await clock.advance(6000)
+    expect((await banner())?.text).toContain(why)
+    expect(await ui.find({ key: 't:a7' })).toBeDefined() // what it knew stays in sight
+    expect(await tool('board', {})).toContain(why)
+    for (const [name, more] of [['task_add', { title: 'Mine' }], ['task_update', { id: '1', status: 'done' }], ['task_delete', { id: '1' }]] as const) expect(await tool(name, more)).toContain(why)
+    await ui.press({ key: 't:a7' })
+    for (const act of [() => ui.press({ key: 'mv:a7:doing' }), () => ui.input({ key: 'add:0', text: 'Mine' }), async () => { await ui.press({ key: 'del:a7' }); await ui.press({ key: 'del:a7' }) }]) {
+      file.toasts.length = 0
+      const done = act()
+      await clock.advance(3000)
+      await done
+      await clock.advance(3000)
+      expect([why, file.toasts.length, file.toasts[0]]).toEqual([why, 1, expect.stringContaining(why)])
+    }
+    expect(await ui.find({ key: 'add:0' })).toBeDefined() // what was typed stays in the field
+    expect(file.text).toBe(text)
+
+    file.text = START
+    file.version = good // a backup, with the date it had
+    await clock.advance(6000)
+    expect(await banner()).toBeUndefined()
+  }
+  expect(await tool('task_add', { title: 'Mine' })).toContain('Added #4')
+  await ui.unmount()
 })
 
 test('what another session changed shows in the pane, also after Claude read the board here', async ($, on) => {

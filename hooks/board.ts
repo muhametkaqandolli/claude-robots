@@ -87,13 +87,13 @@ export const TITLE_MAX = 200
 export const oneLine = (text: string) => text.replace(/[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u{e0000}-\u{e007f}]+/gu, ' ').trim()
 export const isTooLong = (title: string) => [...title].length > TITLE_MAX
 
+/** Throws on what it would have to leave out: the next change writes the whole board, and that would be gone. */
 export function normalize(raw: unknown): BoardTask[] {
-  if (!Array.isArray(raw)) return []
-  return raw.flatMap(item => {
-    if (typeof item !== 'object' || item === null) return []
-    const x = item as Record<string, unknown>
-    if (typeof x.id !== 'string' || !x.id) return []
-    return [{
+  if (!Array.isArray(raw)) throw new Error('It holds no list of tasks.')
+  return raw.map((item, i) => {
+    const x = (item ?? {}) as Record<string, unknown>
+    if (typeof x.id !== 'string' || !x.id) throw new Error(`Task ${i + 1} in its list has no id.`)
+    return {
       id: x.id,
       num: typeof x.num === 'number' && Number.isInteger(x.num) && x.num > 0 ? x.num : 0,
       project: asProject(x.project) ?? DEFAULT_PROJECT,
@@ -107,14 +107,15 @@ export function normalize(raw: unknown): BoardTask[] {
       rank: typeof x.rank === 'number' && Number.isFinite(x.rank) ? x.rank : 0,
       created: typeof x.created === 'string' ? x.created : '',
       done_on: typeof x.done_on === 'string' ? x.done_on : null,
-    }]
+    }
   })
 }
 
-/** The board's tasks and the last number it gave, which may be that of a task deleted since. */
+/** The board's tasks and the last number it gave, which may be that of a task deleted since. Throws on a file it does not understand. */
 export function readBoard(text: string): { tasks: BoardTask[]; last: number } {
   const data: unknown = JSON.parse(text)
-  const { tasks: raw, last: said } = Array.isArray(data) ? { tasks: data, last: 0 } : ((data ?? {}) as { tasks?: unknown; last?: unknown })
+  const { version = 1, tasks: raw, last: said } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown }
+  if (version !== 1) throw new Error('It is in a format this version does not know.')
   const last = Number.isSafeInteger(said) ? (said as number) : 0 // none in a board from before it was kept
   const tasks = numbered(normalize(raw), last)
   return { tasks, last: lastNum(tasks, last) }

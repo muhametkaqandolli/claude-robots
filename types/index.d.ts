@@ -95,6 +95,8 @@ declare module 'claude-code' {
 
       // the task board
       tasks: BoardTask[]
+      /** Why the board's file can't be used; null while it can. */
+      boardProblem: string | null
       /** The project the pane shows; null until one is picked. */
       boardProject: string | null
       /** The project of the folder the session started in, null outside one. */

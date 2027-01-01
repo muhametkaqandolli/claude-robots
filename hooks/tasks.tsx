@@ -20,6 +20,7 @@ const TRIES = 20
 const AGAIN_MS = 50
 
 const tasksAtom = atom({ plugin: 'robots', key: 'tasks' } as const, [])
+const problemAtom = atom({ plugin: 'robots', key: 'boardProblem' } as const, null)
 const projectAtom = atom({ plugin: 'robots', key: 'boardProject' } as const, null)
 const homeAtom = atom({ plugin: 'robots', key: 'home' } as const, null)
 const selectedAtom = atom({ plugin: 'robots', key: 'selected' } as const, null)
@@ -127,6 +128,8 @@ const asStatus = (v: unknown) => (STATUSES.includes(v as BoardStatus) ? (v as Bo
 const asKind = (v: unknown) => (KINDS.includes(v as BoardKind) ? (v as BoardKind) : undefined)
 const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, Math.max(1, n - 1)).join('') + '…')
 
+/** Why the board's file can't be used, as the pane shows it. */
+let problem: string | null = null
 /** The version of the board's file that the pane shows. */
 let shownVersion: number | undefined
 let writing: Promise<unknown> = Promise.resolve()
@@ -144,6 +147,14 @@ async function boardFile($: EngineInterface) {
   return place.board
 }
 
+async function setProblem($: EngineInterface, why: string | null) {
+  problem = why
+  if ((await read($, problemAtom)) !== why) await update($, problemAtom, () => why)
+}
+
+/** What a tool says when the board's file could not be read or written. */
+const cannot = (what: 'read' | 'write') => `Could not ${what} the board file ${place?.board ?? ''}.${problem ? ` ${problem} It is left as it is.` : ''}`
+
 /** The board and the version it was read at: asked before reading, so that a write in between counts as newer. */
 async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; version: number }> {
   const FILE = await boardFile($)
@@ -153,9 +164,15 @@ async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: num
     if (version === undefined) throw new Error('the board has no version to write against')
     const text = String(await $.fs.read(FILE))
     try {
-      return { ...readBoard(text), version }
-    } catch (err) { // another session is writing it
-      if (n === TRIES) throw err
+      const board = readBoard(text)
+      await setProblem($, null)
+      return { ...board, version }
+    } catch (err) {
+      const isCut = err instanceof SyntaxError // another session may be writing it
+      if (!isCut || n === TRIES) {
+        await setProblem($, isCut ? 'It is not valid JSON.' : (err as Error).message)
+        throw err
+      }
       await $.clock.sleep(AGAIN_MS)
     }
   }
@@ -232,7 +249,7 @@ export async function removeTask($: EngineInterface, num: number) {
 
 async function poll($: EngineInterface) {
   try {
-    if ((await $.fs.stat(await boardFile($))).version === shownVersion) return
+    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem) return // a backup put back has its old version
     const { tasks, version } = await load($)
     shownVersion = version
     await show($, tasks)
@@ -274,10 +291,21 @@ async function frame($: EngineInterface) {
   }
 }
 
+/** A change made in the pane: whether it was saved. If not, the pane says so. */
+async function change($: EngineInterface, fn: (tasks: BoardTask[], last: number) => BoardTask[]) {
+  try {
+    await mutate($, fn)
+    return true
+  } catch {
+    $.ui.toast(cannot('write'))
+    return false
+  }
+}
+
 async function move($: EngineInterface, id: string, status: BoardStatus) {
   const day = await today($)
   if (status === 'done') await update($, selectedAtom, () => null)
-  await mutate($, tasks => updateTask(tasks, id, { status }, day))
+  await change($, tasks => updateTask(tasks, id, { status }, day))
 }
 
 async function quickAdd($: EngineInterface, text: string) {
@@ -287,8 +315,8 @@ async function quickAdd($: EngineInterface, text: string) {
   const status: BoardStatus = filter === 'doing' || filter === 'waiting' ? filter : 'todo'
   const { project } = await current($, await read($, tasksAtom))
   const day = await today($)
-  await mutate($, (tasks, last) => addTask(tasks, { title, project, kind, status }, day, last).tasks)
-  await update($, addKeyAtom, n => n + 1)
+  const isSaved = await change($, (tasks, last) => addTask(tasks, { title, project, kind, status }, day, last).tasks)
+  if (isSaved) await update($, addKeyAtom, n => n + 1) // else the words stay in the field
 }
 
 async function edit($: EngineInterface, { id, title, note }: BoardTask) {
@@ -319,7 +347,7 @@ async function save($: EngineInterface) {
       return isTheirs ? tasks : updateTask(tasks, mine.id, Object.fromEntries(changed.map(k => [k, typed[k]])), day)
     })
   } catch {
-    return $.ui.toast("Couldn't save the task. Try again.")
+    return $.ui.toast(problem ? cannot('write') : "Couldn't save the task. Try again.")
   }
   if (found && isTheirs) {
     mine.base = { title: found.title, note: found.note }
@@ -332,7 +360,7 @@ async function save($: EngineInterface) {
 /** Sets a label, or takes it away when it is the one the task has. */
 async function setLevel($: EngineInterface, id: string, which: 'priority' | 'impact', level: BoardLevel) {
   const day = await today($)
-  await mutate($, tasks => updateTask(tasks, id, { [which]: tasks.find(t => t.id === id)?.[which] === level ? null : level }, day))
+  await change($, tasks => updateTask(tasks, id, { [which]: tasks.find(t => t.id === id)?.[which] === level ? null : level }, day))
 }
 
 async function remove($: EngineInterface, id: string) {
@@ -342,8 +370,7 @@ async function remove($: EngineInterface, id: string) {
   }
   await update($, armedAtom, () => null)
   await update($, selectedAtom, () => null)
-  await mutate($, tasks => tasks.filter(t => t.id !== id))
-  $.ui.toast('Task deleted.')
+  if (await change($, tasks => tasks.filter(t => t.id !== id))) $.ui.toast('Task deleted.')
 }
 
 /** The repo in the projects folder that the folder beside it is a git worktree of. Both ends of git's link have to agree. The same as `repoBeside` in server/lib/logs.mjs. */
@@ -382,7 +409,7 @@ export async function start($: EngineInterface) {
     shownVersion = version
     await show($, tasks, true)
   } catch (err) {
-    $.ui.toast(`robots: could not read the task board: ${String(err)}`)
+    $.ui.toast(problem ? `robots: ${cannot('read')}` : `robots: could not read the task board: ${String(err)}`)
   }
   $.clock.every(2500, () => void poll($))
   if (place?.open !== false) void $.ui.open({ id: PANE, title: 'Tasks' })
@@ -412,7 +439,7 @@ export const register: Register = on => {
       return { result: `No project ${str(e.project)} on the board. Projects: ${projects(tasks).join(', ')}.` }
     }
     return { result: describeProjects(tasks, asStatus(e.status), project) }
-  }).catch(() => ({ deny: `Could not read the board file ${place?.board ?? ''}.` }))
+  }).catch(() => ({ deny: cannot('read') }))
 
   on('tool.call', { tool: 'mcp__robots__task_add' }, async ($, e) => {
     const title = oneLine(str(e.title) ?? '')
@@ -428,7 +455,7 @@ export const register: Register = on => {
       return result.tasks
     })
     return { result: added ? `Added #${added.num} to ${added.project}, ${STATUS_NAME[added.status]}.` : 'Added.' }
-  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+  }).catch(() => ({ deny: cannot('write') }))
 
   on('tool.call', { tool: 'mcp__robots__task_update' }, async ($, e) => {
     const known = await readFile($)
@@ -455,14 +482,14 @@ export const register: Register = on => {
     const moved = status && status !== task.status ? ` moved to ${STATUS_NAME[status]}` : ' updated'
     const report = status === 'doing' ? ' Last thing before you end your turn, tell the Robots pane how it stands with mcp__robots__queue_task, if you have that tool.' : ''
     return { result: `#${task.num}${moved}.${report}` }
-  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+  }).catch(() => ({ deny: cannot('write') }))
 
   on('tool.call', { tool: 'mcp__robots__task_delete' }, async ($, e) => {
     const task = findTask(await readFile($), str(e.id) ?? '')
     if (!task) return { deny: `No task ${str(e.id) ?? ''} on the board.` }
     await removeTask($, task.num)
     return { result: `Removed #${task.num}.` }
-  }).catch(() => ({ deny: `Could not write the board file ${place?.board ?? ''}.` }))
+  }).catch(() => ({ deny: cannot('write') }))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const table = $.ui.resolve(e)
@@ -471,6 +498,7 @@ export const register: Register = on => {
 
     const all = await read($, tasksAtom)
     const { project, tasks, names } = await current($, all)
+    const trouble = await read($, problemAtom)
     const selected = await read($, selectedAtom)
     const armed = await read($, armedAtom)
     const editing = await read($, editingAtom)
@@ -555,6 +583,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
+        {trouble && <Text color="warning" wrap="wrap">Can't use the board file {place?.board ?? ''}. {trouble} It is left as it is, and nothing here can change. Put the file right, and the pane goes on by itself.</Text>}
         <Box flexDirection="column">
           <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
             {names.length > 1 ? (

@@ -13,12 +13,13 @@ export const linkCommand = (link, mac = isMac) => (mac
 // One short sound of the system, played here so that it is heard once and not once per session.
 const WINDOWS = { needs: 'Windows Notify System Generic', failed: 'Windows Notify System Generic', limit: 'Windows Notify System Generic', done: 'Windows Notify Calendar' };
 const MAC = { needs: 'Ping', failed: 'Ping', limit: 'Ping', done: 'Glass' };
-export const soundCommand = (kind, mac = isMac) => ({ argv: mac
-  ? ['/usr/bin/afplay', `/System/Library/Sounds/${MAC[kind]}.aiff`]
-  : ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${WINDOWS[kind]}.wav").PlaySync()`] });
+export const soundCommand = (kind, mac = isMac) => (mac
+  ? { argv: ['/usr/bin/afplay', `/System/Library/Sounds/${MAC[kind]}.aiff`] }
+  : { isHidden: true, argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${WINDOWS[kind]}.wav").PlaySync()`] });
 
-function run({ argv: [program, ...args], stdin }, failed) {
-  const child = spawn(program, args, { stdio: [stdin ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: true }).on('error', (e) => console.error(failed, e.message));
+/** `isHidden`: without a window. Never for a link: the app or browser it starts would be hidden too. */
+function run({ argv: [program, ...args], stdin, isHidden = false }, failed) {
+  const child = spawn(program, args, { stdio: [stdin ? 'pipe' : 'ignore', 'ignore', 'ignore'], windowsHide: isHidden }).on('error', (e) => console.error(failed, e.message));
   child.stdin?.on('error', () => {}).end(stdin); // it did not start: said above
 }
 export const openLink = (link) => run(linkCommand(link), 'Opening the link failed:');

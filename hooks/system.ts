@@ -2,9 +2,9 @@
 
 export type Command = { argv: string[]; stdin?: string }
 
-// An app on a Mac doesn't see the PATH of your terminal: first the usual folders of Homebrew and the Node installer, then your own shell (nvm and the like).
+// An app on a Mac doesn't see the PATH of your terminal: first the usual folders of Homebrew and the Node installer, then your own shell, which may load Node only when it is used (nvm and the like).
 const MAC_START = `PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-node=$(command -v node || "\${SHELL:-/bin/zsh}" -lic "command -v node" </dev/null 2>/dev/null | tail -n 1)
+node=$(command -v node || "\${SHELL:-/bin/zsh}" -lic "node -p process.execPath" </dev/null 2>/dev/null | tail -n 1)
 [ -x "$node" ] || exit 1
 export PATH="$PATH:$(dirname "$node")"
 nohup "$node" "$0" --idle-exit 10 </dev/null >/dev/null 2>&1 &`

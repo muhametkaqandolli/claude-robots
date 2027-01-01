@@ -261,7 +261,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const at = process.argv.indexOf('--port'), port = at > 0 ? Number(process.argv[at + 1]) : 4600;
   const place = readPlace(), key = await readKey(place.key);
   const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen
-  const open = (page) => { if (process.argv.includes('--open')) openLink(`${url}/#${page}`); };
+  const open = (page) => { if (process.argv.includes('--open') && ['win32', 'darwin'].includes(process.platform)) openLink(`${url}/#${page}`); };
   const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0; // only the mod starts it so
   const { server, idleFor, page } = createServer({ ...place, key, quit: minutes > 0 ? () => process.exit(0) : null });
   server.on('error', async (e) => {

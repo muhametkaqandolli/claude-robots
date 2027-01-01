@@ -67,7 +67,7 @@ test('the number of a deleted task is never given again', () => {
   expect(readBoard(serialize([], 10)).last).toBe(10) // also with nothing left
   expect(readBoard('{"last":9,"tasks":[{"id":"a","title":"A"}]}').tasks[0]?.num).toBe(10) // one typed into the file by hand
   for (const odd of ['"x"', '-3', '1.5', 'null', '1e300']) expect(readBoard(`{"last":${odd},"tasks":[{"id":"a","title":"A","num":4}]}`).last).toBe(4)
-  for (const empty of ['[]', 'null', '{}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0 })
+  for (const empty of ['[]', '{"tasks":[]}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0 })
 })
 
 test('typed prefixes set the kind', () => {

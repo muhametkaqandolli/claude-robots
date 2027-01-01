@@ -14,10 +14,11 @@ export function titleOf(text) {
   return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1).join('')}…` : line.join('');
 }
 
-/** The board's open tasks, in the order both panes show. Reads the file as hooks/board.ts does, which writes it: a test holds the two together. */
+/** The board's open tasks, in the order both panes show. Reads the file as hooks/board.ts does, which writes it, and throws where that one does: a test holds the two together. */
 function openTasks(text) {
   const d = JSON.parse(text), list = Array.isArray(d) ? d : d?.tasks;
-  const all = (Array.isArray(list) ? list : []).filter((t) => t?.id && typeof t.id === 'string').map((t) => ({
+  if (!Array.isArray(list) || ![undefined, 1].includes(d.version) || !list.every((t) => t?.id && typeof t.id === 'string')) throw new Error('Not a board this version knows.');
+  const all = list.map((t) => ({
     num: Number.isInteger(t.num) && t.num > 0 ? t.num : 0, project: projectName(t.project) ?? 'general', title: titleOf(String(t.title ?? '')),
     status: t.status === 'done' || OPEN.includes(t.status) ? t.status : 'todo', priority: level(t.priority), impact: level(t.impact), rank: Number.isFinite(t.rank) ? t.rank : 0,
   }));
@@ -110,7 +111,7 @@ export class Crew {
         const done = [...this.#tasks.keys()].filter((n) => !this.#open.some((t) => t.num === n));
         if (done.length) { done.forEach((n) => { this.#tasks.delete(n); this.#seen.delete(n); }); await this.#save(); }
       }
-    } catch (e) { if (e.code === 'ENOENT') this.#open = []; } // half written: the last good one stands
+    } catch (e) { if (e.code === 'ENOENT') this.#open = []; } // half written, or not a board we know: the last good one stands
     return this.#open.map((t) => ({ ...t, robot: this.#tasks.get(t.num) ?? null }));
   }
 

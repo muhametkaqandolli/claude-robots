@@ -555,7 +555,7 @@ test('a title is one short line in every prompt, whatever the board file holds',
 
 test('names keep a robot while it sleeps, and tasks follow the board', async (t) => {
   const task = (num, status, rank, more) => ({ id: `t${num}`, num, project: 'web-shop', title: `Task ${num}`, status, rank, ...more });
-  const { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [task(1, 'todo', 2), task(2, 'done', 1), task(3, 'doing', 9), task(4, 'todo', 1), { num: 'x' }] }) }, t);
+  const { dir } = await setup({ 'board.json': JSON.stringify({ tasks: [task(1, 'todo', 2), task(2, 'done', 1), task(3, 'doing', 9), task(4, 'todo', 1)] }) }, t);
   const files = { file: path.join(dir, 'crew.json'), board: path.join(dir, 'board.json') }, robot = { key: 'local_1', id: 's1', title: 'T', project: 'general', home: null, link: 'claude://1' };
   const again = async () => { const c = new Crew(files); await c.load(); return c; };
   let c = await again();
@@ -805,16 +805,25 @@ test('both panes read the same tasks from a board and put them in the same order
     'odd ranks': ['x', null, undefined, 5, -5].map((rank, i) => task(`o${i}`, { num: i + 1, rank })),
     'missing, double and odd numbers': [undefined, 4, 4, 0, -1, 1.5, '7'].map((num, i) => task(`n${i}`, { num })),
     'odd projects': ['My App', 'Bäckerei (neu)', 'a\nb', 'a\u202eb', '.git', 'Web-Shop', ' bakery ', '../x', '', 7, undefined].map((project, i) => task(`p${i}`, { num: i + 1, project })),
-    'odd titles and ids': [task('a', { num: 1, title: ' two\nlines ' }), task('b', { num: 2, title: undefined }), task('', { num: 3 }), task(5, { num: 4 }), null, 'x', { num: 6, title: 'No id' }],
+    'odd titles': [task('a', { num: 1, title: ' two\nlines ' }), task('b', { num: 2, title: undefined })],
   };
   const boards = Object.entries(cases).map(([name, tasks]) => [name, { tasks }]);
-  boards.push(['a deleted number', { last: 20, tasks: [task('a', { num: 3 }), task('b')] }], ['a bare list', [task('a', { num: 1 })]], ['no list', { tasks: 'x' }], ['nothing', null]);
+  boards.push(['a deleted number', { last: 20, tasks: [task('a', { num: 3 }), task('b')] }], ['a bare list', [task('a', { num: 1 })]]);
+  const crew = new Crew({ file: path.join(dir, 'kept.json'), board: file });
+  await fs.writeFile(file, JSON.stringify({ tasks: [task('a', { num: 1 })] })); await crew.assign(1, 'local_1'); const known = await crew.tasks();
   for (const [name, board] of boards) {
     const text = JSON.stringify(board), all = parseBoard(text);
     await fs.writeFile(file, text);
     const pane = ['doing', 'todo', 'waiting'].flatMap((s) => lane(all, s)).map(({ num, project, title, status, priority, impact }) => ({ num, project, title, status, priority, impact, robot: null }));
     assert.deepEqual(await new Crew({ file: path.join(dir, 'crew.json'), board: file }).tasks(), pane, name);
-    assert.equal(pane.length > 0, !['no list', 'nothing'].includes(name), name);
+    assert.ok(pane.length > 0, name);
+  }
+  // what one of them doesn't understand, neither does the other: the mod leaves the file alone, the server keeps what it knew, also who has which task
+  for (const board of [null, {}, { tasks: 'x' }, { tasks: { a: task('a') } }, { version: 2, tasks: [task('a')] }, { version: null, tasks: [] }, { version: '1', tasks: [] }, ...[null, 'x', [], {}, task(''), task(5), { num: 6, title: 'No id' }].map((odd) => ({ tasks: [task('a'), odd] }))]) {
+    const text = JSON.stringify(board);
+    assert.throws(() => parseBoard(text), /no list of tasks|has no id|does not know/, text);
+    await fs.writeFile(file, text); await fs.utimes(file, new Date(), new Date(Date.now() + 5000 + n++));
+    assert.deepEqual([await crew.tasks(), known[0].robot], [known, 'local_1'], text);
   }
 });
 

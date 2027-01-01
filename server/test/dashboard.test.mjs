@@ -755,6 +755,20 @@ test('a session is outdated once a plugin it loaded changes', async (t) => {
   assert.deepEqual(a.watchReload(s(['mine']), 990_000, 1_070_000), [], 'said once');
 });
 
+test('a changed mod in ~/.claude/mods gives the notice, a changed skill or a folder that is not installed does not', async (t) => {
+  const at = { scope: 'user', lastUpdated: new Date(5000).toISOString() };
+  const { dir } = await setup({
+    'plugins/installed_plugins.json': JSON.stringify({ plugins: { 'band@mine': [at] } }), 'mods/.claude-plugin/marketplace.json': JSON.stringify({ plugins: [{ name: 'band', source: './band' }] }),
+    'mods/band/hooks/a.tsx': 'x', 'mods/band/skills/bake/SKILL.md': 'x', 'mods/band/skills/bake/more/list.json': '{}', 'mods/band/commands/go.md': 'x', 'mods/loose/hooks/a.tsx': 'x',
+  }, t);
+  await fs.writeFile(path.join(dir, 'plugins/known_marketplaces.json'), JSON.stringify({ mine: { source: { source: 'directory', path: path.join(dir, 'mods') } } }));
+  const save = (f, s) => fs.utimes(path.join(dir, 'mods', f), s, s), since = (s) => new Plugins(dir).since(s * 1000, NOW);
+  await save('band/hooks/a.tsx', 6); await save('band/commands/go.md', 6);
+  assert.deepEqual(await since(6), [], 'Claude Code loads skills by itself, and a folder nobody installed not at all');
+  await save('band/hooks/a.tsx', 8); assert.deepEqual([await since(7), await since(8)], [['band'], []]);
+  await save('band/commands/go.md', 9); assert.deepEqual(await since(8), ['band'], 'a command is no skill');
+});
+
 test('a reload clears the notice, and a new session opens only in a real local folder', async (t) => {
   const { dir } = await setup({ 'plugins/installed_plugins.json': JSON.stringify({ plugins: { 'far@web': [{ scope: 'user', lastUpdated: new Date(NOW + 10).toISOString() }] } }), 'work/app/a.txt': 'x', 'work/.hidden/a.txt': 'x',
     'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\x', startedAt: NOW, status: 'busy' }) }, t);

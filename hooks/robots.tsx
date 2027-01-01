@@ -87,6 +87,8 @@ let limits: { at: number; five: RobotLimit | null; week: RobotLimit | null } | n
 let seen = false
 let startedAt = -Infinity
 let cantStart = false
+let version: string | null = null // the one this session loaded
+let replacedAt = -Infinity
 let lastAlert: number | null = null
 let asking = false
 let elsewhere = false // not on Windows, where the server can't be started
@@ -159,6 +161,23 @@ async function startServer($: EngineInterface) {
   cantStart = false
 }
 
+/** The version in the plugin's folder right now: what startServer would start. */
+async function readVersion($: EngineInterface) {
+  return (JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))) as { version: string }).version
+}
+
+/** The server says that it is older than this mod: ends it and starts the one this mod brings along. */
+async function replaceServer($: EngineInterface) {
+  const now = await $.clock.now()
+  if (now - replacedAt < START_AGAIN_MS) return
+  replacedAt = now
+  if ((await readVersion($).catch(() => null)) !== version) return // the folder changed since: its server may be the older one
+  startedAt = -Infinity // also when its last answer gets lost: it is down then, and the next report starts ours
+  const { ok } = await post($, 'quit', { version })
+  if (!ok) return // it hands over a task or was started by hand: asked again in a minute
+  await startServer($)
+}
+
 /** Tells the dashboard about this session and gets everyone's robots back. */
 async function report($: EngineInterface) {
   if (elsewhere) return
@@ -170,12 +189,12 @@ async function report($: EngineInterface) {
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
-    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom) }, { timeoutMs: 5000 })
+    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version }, { timeoutMs: 5000 })
     if (!ok) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
     }
-    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null }
+    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null; outdated?: boolean }
     const view: RobotView = {
       sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch })), // not the rest, such as times, which would draw the pane anew each time
       tasks: got.tasks,
@@ -199,6 +218,7 @@ async function report($: EngineInterface) {
       await draw($, artOf(s))
       for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
     }
+    if (seen && got.outdated) await replaceServer($) // only where the pane is drawn, as only there a server is started
   } catch (err) {
     if (err instanceof NotOurs) await update($, problemAtom, () => err.message)
     else if (seen) { // where nobody looks at the pane, nothing is started for it
@@ -340,6 +360,7 @@ export async function start($: EngineInterface) {
     const now = await $.clock.now()
     await update($, loadedAtom, () => now)
   }
+  version = await readVersion($).catch(() => null)
   await $.command.register({ name: 'robots', description: 'Show your running sessions as robots' })
     .catch(err => $.ui.toast(`robots: no slash command: ${String(err)}`))
   await $.tool.register({ ...QUEUE, inputSchema: { ...QUEUE.inputSchema } })

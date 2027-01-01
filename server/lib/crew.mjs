@@ -132,6 +132,9 @@ export class Crew {
   /** Leaves a prompt for a session; its own mod fetches it with the next report. */
   send(id, text, now = Date.now()) { this.#inbox.set(id, { text, t: now }); }
 
+  /** Whether a prompt is on its way to a session. It is kept nowhere else, so a server that stops now loses it. */
+  isHanding(now = Date.now()) { return [...this.#inbox.values()].some((p) => now - p.t <= FETCH_MS); }
+
   /** The prompt left for this session, handed out once and only while it is fresh. */
   collect(id, now = Date.now()) {
     const m = this.#inbox.get(id);

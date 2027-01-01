@@ -59,7 +59,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown) }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204 }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -79,6 +79,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
   on('fs.read', (_: any, e: any) => {
+    if (e.path.replace(/\\/g, '/').endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: sent.version }) }
     if (!/\.claude\/robots\/key$/.test(e.path.replace(/\\/g, '/'))) {
       if (!sent.readBoard || e.path.endsWith('settings.json')) throw new Error('ENOENT')
       return sent.readBoard()
@@ -112,6 +113,10 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review|gone)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
+    if (e.url.endsWith('/api/quit')) {
+      sent.decided.push(['quit', JSON.parse(e.init.body)])
+      return reply('', sent.quits)
+    }
     sent.opened.push(e.url)
     if (sent.refuse && e.url.endsWith('/api/sound')) return reply("Can't read settings.json", 409)
     return reply('', 204)
@@ -676,6 +681,31 @@ test('without a key yet the server is started, which makes one', async ($, on) =
   sent.key = KEY
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: /^bakery/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an older server is replaced by the one this mod brings along', async ($, on) => {
+  let outdated = true
+  const { clock, sent } = world(on, () => true, () => [], () => null, 10, v => ({ ...v, outdated }))
+  await start($)
+  await clock.advance(9000)
+  expect(sent.reports[sent.reports.length - 1].version).toBe('0.2.0')
+  expect([sent.decided, sent.runs]).toEqual([[], []]) // nobody looks at the pane here, so no server would be started
+  sent.quits = 409 // it hands over a task
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(30_000)
+  expect([sent.decided, sent.runs]).toEqual([[['quit', { version: '0.2.0' }]], []])
+  sent.version = '0.1.0' // the folder went back: its server would be an older one
+  await clock.advance(60_000)
+  expect([sent.decided.length, sent.runs.length]).toEqual([1, 0])
+  sent.version = '0.2.0'
+  sent.quits = 204
+  await clock.advance(60_000)
+  expect([sent.decided.length, sent.runs.length]).toEqual([2, 1])
+  expect(sent.runs[0]!.join(' ')).toMatch(/server\.mjs/)
+  outdated = false
+  await clock.advance(120_000)
+  expect([sent.decided.length, sent.runs.length]).toEqual([2, 1]) // once
   await ui.unmount()
 })
 

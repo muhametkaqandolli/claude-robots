@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -17,6 +17,7 @@ import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
 import { Guard, pageOf, proof, readKey } from '../lib/key.mjs';
+import { isNewer, VERSION } from '../lib/version.mjs';
 import { createServer as realServer } from '../server.mjs';
 
 const KEY = 'a1'.repeat(32);
@@ -338,6 +339,51 @@ test('a new server knows no call and no page from before it had the port', async
   assert.deepEqual([await live(signed(before)), await live(signed(Date.now())), await live(oldPage), await live(PAGE)], [403, 200, 403, 200]);
   assert.equal(await pageOf(base, KEY), PAGE['x-robots-page']);
   await assert.rejects(pageOf(base, 'b2'.repeat(32)), /Not our server/);
+});
+
+test('only a later version counts as newer', () => {
+  for (const [a, b] of [['0.2.0', '0.1.0'], ['0.10.0', '0.9.9'], ['1.0.0', '0.99.99'], ['0.1.10', '0.1.9']]) assert.deepEqual([isNewer(a, b), isNewer(b, a)], [true, false], `${a} ${b}`);
+  for (const a of ['0.1.0', undefined, null, 2, '', '9', '9.9', 'v9.9.9', '9.9.9-beta', '9.9.9\n9', ['9.9.9'], `${'9'.repeat(400)}.0.0`]) assert.equal(isNewer(a, '0.1.0'), false, String(a));
+  assert.match(VERSION, /^\d+\.\d+\.\d+$/);
+});
+
+test('a server ends only for a newer mod, never while it hands over a task or when a person started it', async (t) => {
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [{ num: 1, project: 'web-shop', title: 'T1', status: 'todo', rank: 1 }] }),
+    'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, status: 'idle', hostSessionId: 'local_1' }) }, t);
+  let ended = 0;
+  const run = async (quit) => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, version: '0.2.0', quit }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+    return (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) }); };
+  const post = await run(() => { ended++; }), quit = async (version) => (await post('quit', { version })).status;
+  const report = async (version) => (await post('report', { session: 'app', waiting: [], version })).json();
+  assert.deepEqual([(await report('0.1.0')).outdated, (await report('0.2.0')).outdated, (await report(undefined)).outdated, (await report('0.3.0')).outdated], [false, false, false, true]);
+  assert.deepEqual([await quit('0.1.0'), await quit('0.2.0'), await quit(undefined), (await post('quit', null)).status, (await post('quit', { version: '0.3.0' }, PAGE)).status, ended], [409, 409, 409, 409, 403, 0], 'older, the same, none, nothing, the page');
+  await post('assign', { task: 1, robot: 'local_1' }); assert.equal((await post('start', { task: 1 })).status, 204);
+  assert.deepEqual([await quit('0.3.0'), ended], [409, 0], 'the task would be lost');
+  assert.match((await report('0.3.0')).prompt, /T1/);
+  assert.equal(await quit('0.3.0'), 204); await new Promise((r) => setTimeout(r, 50)); assert.equal(ended, 1);
+  const byHand = await run(null); assert.equal((await byHand('quit', { version: '0.3.0' })).status, 409);
+});
+
+test('a real old server makes room for a newer one, and that one stays when an older mod asks', async (t) => {
+  const { dir } = await setup({ 'robots/key': `${KEY}\n` }, t), here = new URL('../../', import.meta.url);
+  const port = await new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const start = async (version) => { // as the mod starts it
+    const root = path.join(dir, version);
+    await fs.cp(new URL('server', here), path.join(root, 'server'), { recursive: true });
+    await fs.mkdir(path.join(root, '.claude-plugin')); await fs.writeFile(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version }));
+    const child = spawn(process.execPath, [path.join(root, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const ended = new Promise((r) => child.on('exit', r)); t.after(async () => { child.kill(); await ended; });
+    const said = await new Promise((r) => child.stdout.once('data', (d) => r(String(d))));
+    assert.match(said, /^Claude dashboard: /, 'it has the port');
+    return { ended };
+  };
+  const post = (what, body) => fetch(`http://127.0.0.1:${port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const outdated = async (version) => (await (await post('report', { session: 'app', waiting: [], version })).json()).outdated;
+  const old = await start('0.1.0');
+  assert.equal(await outdated('0.2.0'), true);
+  assert.equal((await post('quit', { version: '0.2.0' })).status, 204); assert.equal(await old.ended, 0);
+  await start('0.2.0');
+  assert.deepEqual([await outdated('0.2.0'), await outdated('0.1.0'), (await post('quit', { version: '0.1.0' })).status], [false, false, 409]);
 });
 
 test('the key is made once, only this account may read it, and a broken one is not replaced', async (t) => {

@@ -16,6 +16,7 @@ import { Guard, pageOf, readKey } from './lib/key.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
+import { isNewer, VERSION } from './lib/version.mjs';
 import { robotFile, STATES } from './public/robot.js';
 
 const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['robot.js', 'text/javascript'], '/robot.css': ['robot.css', 'text/css'], '/style.css': ['style.css', 'text/css'] };
@@ -39,8 +40,8 @@ async function bodyOf(req) {
 const SOUNDS = { needs: 'Windows Notify System Generic', failed: 'Windows Notify System Generic', limit: 'Windows Notify System Generic', done: 'Windows Notify Calendar' };
 const playSound = (kind) => spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer "$env:windir\\Media\\${SOUNDS[kind]}.wav").PlaySync()`], { stdio: 'ignore', windowsHide: true }).on('error', (e) => console.error('The sound failed:', e.message));
 
-/** `key`: what readKey() gives. */
-export function createServer({ key: secret, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
+/** `key`: what readKey() gives. `quit`: ends this server for a newer one; without it nobody can. */
+export function createServer({ key: secret, version = VERSION, quit = null, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
   const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir });
   const reports = new Reports(), alerts = new Alerts();
   const crew = new Crew({ file: crewFile, board });
@@ -85,7 +86,7 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
   /** The open tasks. One given to a robot of another project counts as given to nobody. */
   const tasksFor = async (sessions) => (await crew.tasks()).map((t) => { const s = sessions.find((x) => x.key === t.robot); return s && !fits(t, s) ? { ...t, robot: null } : t; });
   const newSession = (folder, text) => openInApp(!folder ? 'claude://code/new' : `claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
-  let today = { at: 0 }, lastAsked = Date.now();
+  let today = { at: 0 }, lastAsked = Date.now(), answering = 0; // answers on their way that hold a prompt
   const server = http.createServer(async (req, res) => {
     let who = null, body = '';
     const send = (code, type, answer) => {
@@ -111,9 +112,19 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
         const said = json();
         if (!reports.take(said)) return send(400, 'text/plain', 'Not a report.');
         if (Date.now() - today.at > 10_000) today = { at: Date.now(), output: stats(logs, { days: 1 }).totals.today.output };
-        const prompt = crew.collect(said.session), key = prompt && (await running()).find((s) => s.id === said.session)?.key;
+        const prompt = crew.collect(said.session);
+        if (prompt) { answering++; res.on('close', () => { answering--; }); } // at once: from here on only this answer holds it
+        const key = prompt && (await running()).find((s) => s.id === said.session)?.key;
         if (key) await crew.took(key); // before the answer is made, which shows it
-        return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt }));
+        return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt, outdated: isNewer(said.version, version) }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/quit') { // a newer mod starts its own server next; an older one never ends a newer server, so they don't take turns
+        if (!isNewer(json()?.version, version)) return send(409, 'text/plain', 'This server is not older.');
+        if (!quit) return send(409, 'text/plain', 'This server was started by hand. Stop it there.');
+        await crew.save();
+        if (crew.isHanding() || answering) return send(409, 'text/plain', 'A task is on its way to a session. Try again in a minute.');
+        res.on('finish', quit);
+        return send(204, 'text/plain');
       }
       if (req.method === 'POST' && ['/api/name', '/api/assign', '/api/start'].includes(url.pathname)) {
         const { robot: key, name, task: num } = json() ?? {};
@@ -257,7 +268,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const place = readPlace(), key = await readKey(place.key);
   const url = `http://127.0.0.1:${port}`; // not localhost: that can be ::1 too, where somebody else may listen
   const open = (page) => { if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [`${url}/#${page}`], { stdio: 'ignore' }); };
-  const { server, idleFor, page } = createServer({ ...place, key });
+  const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0; // only the mod starts it so
+  const { server, idleFor, page } = createServer({ ...place, key, quit: minutes > 0 ? () => process.exit(0) : null });
   server.on('error', async (e) => {
     if (e.code !== 'EADDRINUSE') throw e;
     const its = await pageOf(url, key).catch(() => null);
@@ -265,6 +277,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (its) open(its);
   });
   server.listen(port, '127.0.0.1', () => { console.log(`Claude dashboard: ${url}  (Ctrl+C stops it)`); open(page); });
-  const idle = process.argv.indexOf('--idle-exit'), minutes = idle > 0 ? Number(process.argv[idle + 1]) : 0;
   if (minutes > 0) setInterval(() => { if (idleFor() > minutes * 60_000) process.exit(0); }, 30_000).unref(); // unref: one that found the port taken ends at once; for a server the mod started: nobody looks any more
 }

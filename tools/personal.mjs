@@ -35,7 +35,8 @@ function main() {
   if (!MADE_UP.test(os.userInfo().username)) words.push(os.userInfo().username); // GitHub's Mac is called runner
   const bad = [], look = (name, text) => { for (const f of findPersonal(text, words)) bad.push(`${name}:${f.line}: ${f.what}`); };
   const at = process.argv.indexOf('--message');
-  if (at > 0) look('commit message', fs.readFileSync(process.argv[at + 1], 'utf8').split('\n').filter((l) => !l.startsWith('#')).join('\n'));
+  const hasComments = process.env.GIT_EDITOR !== ':'; // Git sets that for its hooks when no editor opens: then a line with # stays in the commit
+  if (at > 0) look('commit message', fs.readFileSync(process.argv[at + 1], 'utf8').split('\n').map((l) => (hasComments && l.startsWith('#') ? '' : l)).join('\n'));
   else {
     const all = process.argv.includes('--all');
     const files = git(...(all ? ['ls-files', '-z'] : ['diff', '--cached', '--name-only', '--diff-filter=d', '-z'])).split('\0').filter(Boolean);

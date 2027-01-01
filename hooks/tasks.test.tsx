@@ -315,11 +315,22 @@ test('a session in a worktree beside a repo files its tasks under that repo', as
   on('tool.register', ($, e) => ({ value: { tool: `mcp__robots__${e.name}` } }))
   on('session.root', () => ({ value: root }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  for (root of ['C:\\PROJEC~1\\web-shop-wt\\src', 'C:\\PROJEC~1\\copy', 'C:\\PROJEC~1\\bakery']) {
+  for (root of ['C:\\PROJEC~1\\web-shop-wt\\src', 'C:\\PROJEC~1\\copy', 'C:\\PROJEC~1\\bakery', 'C:\\PROJEC~1\\My App\\src']) {
     await $.session.start({ cwd: root, surface: 'desktop', isInteractive: true })
     await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Mine' } as any)
   }
-  expect(parseBoard(files.get(FILE) ?? '').map(t => t.project)).toEqual(['web-shop', 'copy', 'bakery'])
+  expect(parseBoard(files.get(FILE) ?? '').map(t => t.project)).toEqual(['web-shop', 'copy', 'bakery', 'my app'])
+
+  // a folder with a space has its board like any other: shown, chosen and named to the tools
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  expect(await ui.find({ key: 't:mine-4' })).toBeDefined()
+  await ui.press({ key: 'p:bakery' })
+  expect(await ui.find({ key: 't:mine-4' })).toBeUndefined()
+  await ui.press({ key: 'p:my app' })
+  expect(await ui.find({ key: 't:mine-4' })).toBeDefined()
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__board', project: 'My App' } as any))).toContain('#4')
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__task_add', title: 'X', project: 'a\nb' } as any))).toContain('A project is a folder name')
+  await ui.unmount()
 })
 
 test('two sessions that change the board at the same moment lose nothing', async ($, on) => {

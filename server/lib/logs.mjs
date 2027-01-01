@@ -2,6 +2,7 @@
 // Every file is read once, then only what was added since.
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { projectName } from './crew.mjs';
 import { prLink } from './prs.mjs';
 import { Steps } from './steps.mjs';
 
@@ -17,7 +18,6 @@ export function localDay(ms) {
 /** The folder a session works in, as a project name. */
 export function projectOf(cwd, projectsDir) {
   if (!cwd) return 'unknown';
-  const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
   const c = clean(cwd), root = clean(projectsDir);
   if (c.toLowerCase() === root.toLowerCase()) return 'general';
   if (c.toLowerCase().startsWith(root.toLowerCase() + '/')) return c.slice(root.length + 1).split('/')[0];
@@ -26,24 +26,30 @@ export function projectOf(cwd, projectsDir) {
   return c.split('/').pop() || 'unknown';
 }
 
-/** The project whose own folder a session works in, a worktree inside it included, or `mods`; null anywhere else, also where the folder has a project's name. */
+const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+const within = (at, dir) => `${clean(at || '')}/`.toLowerCase().startsWith(`${clean(dir)}/`.toLowerCase());
+/** The folder in the projects folder that holds `at`, or ''. */
+const folderOf = (at, projectsDir) => (within(at, projectsDir) ? clean(at).slice(clean(projectsDir).length + 1).split('/')[0] : '');
+
+/** The project whose own folder a session works in, a worktree inside it included, or `mods`; null anywhere else, also where the folder has a project's name, and for a folder the board can't name. */
 export function homeOf(cwd, projectsDir, modsDir) {
-  const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, ''), at = clean(cwd || ''), within = (dir) => `${at}/`.toLowerCase().startsWith(`${clean(dir)}/`.toLowerCase());
-  if (modsDir && within(modsDir)) return 'mods';
-  return (within(projectsDir) && at.slice(clean(projectsDir).length + 1).split('/')[0]) || null;
+  if (modsDir && within(cwd, modsDir)) return 'mods';
+  const name = folderOf(cwd, projectsDir);
+  return projectName(name) && name.trim();
 }
 
 /** The repo in the projects folder that the folder beside it is a git worktree of; null for any other folder. Git keeps the
  *  link at both ends, and both have to agree: a copied folder still names the repo. The same as `repoBeside` in hooks/tasks.tsx. */
 export async function repoBeside(cwd, projectsDir) {
-  const name = homeOf(cwd, projectsDir), slashes = (p) => p.replace(/\\/g, '/');
+  const name = folderOf(cwd, projectsDir), slashes = (p) => p.replace(/\\/g, '/');
   if (!name) return null;
   try {
     const file = path.resolve(projectsDir, name, '.git');
     const git = path.resolve(path.dirname(file), /^gitdir: (.+)$/m.exec(await fs.readFile(file, 'utf8'))[1].trim());
     const back = path.resolve(git, (await fs.readFile(path.join(git, 'gitdir'), 'utf8')).trim());
     const [root, its, own, named] = await Promise.all([projectsDir, git, file, back].map((p) => fs.realpath(p))); // git writes the long path, where ours may be a short one (RUNNER~1) or a link
-    return named === own ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(root, its)))?.[1] ?? null : null;
+    const repo = named === own ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(root, its)))?.[1] : null;
+    return projectName(repo) && repo;
   } catch { return null; } // a repo of its own, whose .git is a folder, or no repo
 }
 

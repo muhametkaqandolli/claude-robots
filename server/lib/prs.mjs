@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const FIELDS = 'number,state,isDraft,url,title,headRefName,mergeable,reviewDecision,statusCheckRollup,mergedAt,closedAt';
+const FIELDS = 'number,state,isDraft,url,title,headRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,mergedAt,closedAt';
 const BAD = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
 const MOVING_MS = 30_000, STILL_MS = 120_000, OVER_MS = 600_000, FORGET_MS = 3600e3;
 
@@ -34,7 +34,9 @@ export function verdict(pr) {
   if (pr.isDraft) return { tone: 'quiet', text: `draft, ${ci}` };
   if (pr.reviewDecision === 'CHANGES_REQUESTED') return { tone: 'warning', text: `changes requested, ${ci}` };
   if (pr.reviewDecision === 'REVIEW_REQUIRED') return { tone: 'warning', text: `needs a review, ${ci}` };
-  if (pr.mergeable !== 'MERGEABLE') return { tone: 'busy', text: `${ci}, GitHub still checks for conflicts` };
+  if (pr.mergeable !== 'MERGEABLE' || pr.mergeStateStatus === 'UNKNOWN') return { tone: 'busy', text: `${ci}, GitHub still checks for conflicts` };
+  if (pr.mergeStateStatus === 'BLOCKED') return { tone: 'warning', text: `blocked by a rule on GitHub, ${ci}` };
+  if (pr.mergeStateStatus === 'BEHIND') return { tone: 'warning', text: `needs an update from its base branch, ${ci}` };
   return { tone: c.of ? 'good' : 'warning', text: `ready to merge, ${ci}` };
 }
 

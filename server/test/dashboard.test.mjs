@@ -12,12 +12,14 @@ import { Alerts } from '../lib/alerts.mjs';
 import { runsOutAt } from '../lib/forecast.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
-import { homeProject, lane, parseBoard } from '../../hooks/board.ts';
+import { homeProject, lane, parseBoard, resolvePath } from '../../hooks/board.ts';
+import { startCommand } from '../../hooks/system.ts';
 import { Crew, fits, goOnPrompt, nowOf, taskPrompt, titleOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
 import { Guard, pageOf, proof, readKey } from '../lib/key.mjs';
+import { isOwnPath, linkCommand, soundCommand } from '../lib/system.mjs';
 import { isNewer, VERSION } from '../lib/version.mjs';
 import { createServer as realServer } from '../server.mjs';
 
@@ -372,9 +374,10 @@ test('a real old server makes room for a newer one, and that one stays when an o
     const root = path.join(dir, version);
     await fs.cp(new URL('server', here), path.join(root, 'server'), { recursive: true });
     await fs.mkdir(path.join(root, '.claude-plugin')); await fs.writeFile(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version }));
-    const child = spawn(process.execPath, [path.join(root, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
+    await fs.symlink(root, `${root}-link`, 'junction'); // a plugin folder can be a link
+    const child = spawn(process.execPath, [path.join(`${root}-link`, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
     const ended = new Promise((r) => child.on('exit', r)); t.after(async () => { child.kill(); await ended; });
-    const said = await new Promise((r) => child.stdout.once('data', (d) => r(String(d))));
+    const said = await new Promise((r) => { child.stdout.once('data', (d) => r(String(d))); child.on('exit', () => r('')); });
     assert.match(said, /^Claude dashboard: /, 'it has the port');
     await new Promise((r) => setTimeout(r, 50)); // it refuses calls from before it had the port, and two processes can read the clock some ms apart
     return { ended };
@@ -386,6 +389,34 @@ test('a real old server makes room for a newer one, and that one stays when an o
   assert.equal((await post('quit', { version: '0.2.0' })).status, 204); assert.equal(await old.ended, 0);
   await start('0.2.0');
   assert.deepEqual([await outdated('0.2.0'), await outdated('0.1.0'), (await post('quit', { version: '0.1.0' })).status], [false, false, 409]);
+});
+
+test('the paths of a Mac', () => {
+  const all = '/Users/me/projects', mods = '/Users/me/.claude/mods';
+  for (const [cwd, home, project] of [[`${all}/web-shop/src`, 'web-shop', 'web-shop'], [all, undefined, 'general'], ['/Users/me/projects-old/web-shop', undefined, 'web-shop'], [`${mods}/x`, 'mods', 'mods'], ['/private/tmp/x', undefined, 'scratch']]) assert.deepEqual([homeProject(cwd, all), homeOf(cwd, all, mods) ?? undefined, projectOf(cwd, all)], [home, home, project], cwd);
+  assert.deepEqual([resolvePath(`${all}/fix`, '../web-shop/.git'), resolvePath(`${all}/fix`, '/Users/me/x')], [`${all}/web-shop/.git`, '/Users/me/x']);
+});
+
+test('links, sounds and folders on each system', async () => {
+  assert.deepEqual(linkCommand('claude://code/new?folder=C%3A&q=x', false), { argv: ['rundll32.exe', 'url.dll,FileProtocolHandler', 'claude://code/new?folder=C%3A&q=x'] });
+  assert.deepEqual(linkCommand('claude://a"b\\c', true), { argv: ['/usr/bin/osascript', '-'], stdin: 'open location "claude://a%22b%5Cc"\n' }, 'nothing ends the text early');
+  for (const [folder, windows, mac] of [['C:/work', true, false], ['c:\\work', true, false], ['/work/app', false, true], ['//server/share', false, false], ['\\\\server\\share', false, false], ['work', false, false], ['', false, false]]) assert.deepEqual([isOwnPath(folder, false), isOwnPath(folder, true)], [windows, mac], folder);
+  assert.equal(soundCommand('done', false).isHidden, true, 'no window for a sound; a link has none of this, as above');
+  for (const kind of ['needs', 'failed', 'limit', 'done']) {
+    const { argv } = soundCommand(kind), file = process.platform === 'win32' ? path.join(process.env.windir, /Media\\.+\.wav/.exec(argv.at(-1))[0]) : argv.at(-1);
+    if (['win32', 'darwin'].includes(process.platform)) assert.ok((await fs.stat(file)).size > 0, file);
+  }
+});
+
+test('the mod starts the server on this system, also from an odd folder and without the PATH of a terminal', { skip: !['win32', 'darwin'].includes(process.platform) }, async (t) => {
+  const { dir } = await setup({ "it's $HOME here/server.mjs": "import fs from 'node:fs'; fs.writeFileSync(new URL('said.tmp', import.meta.url), JSON.stringify(process.argv.slice(2))); fs.renameSync(new URL('said.tmp', import.meta.url), new URL('said', import.meta.url)); setTimeout(() => {}, 1500);" }, t);
+  const isMac = process.platform === 'darwin', at = path.join(dir, "it's $HOME here").replaceAll('\\', '/'), run = (env) => { const { argv: [program, ...args] } = startCommand(isMac, `${at}/server.mjs`); execFileSync(program, args, { env, stdio: ['ignore', 'pipe', 'pipe'] }); };
+  // a shell that knows a Node of its own and loads it only when it is used, as with nvm
+  await fs.writeFile(path.join(dir, 'shell'), `#!/bin/sh\necho Welcome\nnode() { '${process.execPath}' "$@"; }\neval "$2"\n`, { mode: 0o755 });
+  run(isMac ? { PATH: '/usr/bin:/bin', SHELL: path.join(dir, 'shell'), HOME: dir } : process.env);
+  let said; for (let i = 0; i < 100 && !said; i++) { said = await fs.readFile(`${at}/said`, 'utf8').catch(() => null); if (!said) await new Promise((r) => setTimeout(r, 50)); }
+  assert.deepEqual(JSON.parse(said), ['--idle-exit', '10']);
+  await new Promise((r) => setTimeout(r, 1600)); // it has ended, so its folder can go
 });
 
 test('the key is made once, only this account may read it, and a broken one is not replaced', async (t) => {

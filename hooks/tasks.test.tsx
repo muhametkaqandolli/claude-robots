@@ -4,6 +4,8 @@ import { addTask, parseBoard, serialize, updateTask } from './board'
 
 const FILE = 'C:/Users/me/.claude/robots/board.json'
 const SETTINGS = 'C:/Users/me/.claude/robots/settings.json'
+/** A path as the tests keep it. On a Mac C:/ is no full path, so Claude Code puts the folder of the session before it. */
+const slashes = (path: string) => path.replace(/\\/g, '/').replace(/^.+\/(?=C:\/)/, '')
 const START = serialize(parseBoard(JSON.stringify([
   { id: 'a7', title: 'Export the orders as CSV', kind: 'feature', status: 'todo', rank: 1000, note: 'With a header row.' },
   { id: 'hours', title: 'Opening hours', kind: 'question', status: 'waiting', rank: 1000 },
@@ -14,13 +16,12 @@ test('the board draws on desktop and terminal, and Done moves a task with a burs
   const clock = mock.clock(on)
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   const files = new Map([[FILE, START]])
-  const key = (path: string) => path.replace(/\\/g, '/')
   let mtime = 1
-  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
-  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.exists', ($, e) => ({ value: files.has(slashes(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(slashes(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
-    files.set(key(e.path), e.text)
+    files.set(slashes(e.path), e.text)
     mtime++
     return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
@@ -70,13 +71,12 @@ test('a task is edited in the pane, and what another session wrote meanwhile is 
   const clock = mock.clock(on)
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   const files = new Map([[FILE, START]])
-  const key = (path: string) => path.replace(/\\/g, '/')
   let mtime = 1
-  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
-  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.exists', ($, e) => ({ value: files.has(slashes(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(slashes(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
-    files.set(key(e.path), e.text)
+    files.set(slashes(e.path), e.text)
     mtime++
     return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
@@ -173,13 +173,12 @@ test('the pane shows one project at a time, and a task typed in goes to the one 
     { id: 'a7', title: 'Export the orders as CSV', status: 'todo', rank: 1000 },
     { id: 'about', title: 'About page contrast', project: 'web-shop', kind: 'fix', status: 'todo', rank: 1000 },
   ])))]])
-  const key = (path: string) => path.replace(/\\/g, '/')
   let mtime = 1
-  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
-  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.exists', ($, e) => ({ value: files.has(slashes(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(slashes(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
-    files.set(key(e.path), e.text)
+    files.set(slashes(e.path), e.text)
     mtime++
     return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
@@ -214,13 +213,12 @@ test('a session in a new project folder shows that project and files new tasks u
   const files = new Map([[SETTINGS, '{"projects":"C:/projects"}'], [FILE, serialize(parseBoard(JSON.stringify([
     { id: 'a7', title: 'Export the orders as CSV', status: 'todo', rank: 1000 },
   ])))]])
-  const key = (path: string) => path.replace(/\\/g, '/')
   let mtime = 1
-  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
-  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.exists', ($, e) => ({ value: files.has(slashes(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(slashes(e.path)) ?? '' }))
   on('fs.write', ($, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
-    files.set(key(e.path), e.text)
+    files.set(slashes(e.path), e.text)
     mtime++
     return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
   })
@@ -299,7 +297,7 @@ test('a session in a worktree beside a repo files its tasks under that repo', as
     ['C:/projects/web-shop-wt/.git', 'gitdir: C:/projects/web-shop/.git/worktrees/web-shop-wt\n'], ['C:/projects/web-shop/.git/worktrees/web-shop-wt/gitdir', 'C:/projects/web-shop-wt/.git\n'],
     ['C:/projects/copy/.git', 'gitdir: C:/projects/web-shop/.git/worktrees/web-shop-wt\n']])
   let root = '', mtime = 1
-  const key = (path: string) => path.replace(/\\/g, '/').replace('PROJEC~1', 'projects')
+  const key = (path: string) => slashes(path).replace('PROJEC~1', 'projects')
   on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
   on('fs.read', ($, e) => {
     const text = files.get(key(e.path))

@@ -1,4 +1,4 @@
-// The key that the mod and its server share: only this Windows account can read it, so that nobody else's mod is
+// The key that the mod and its server share: only this account can read it, so that nobody else's mod is
 // answered and nobody else's server is believed. It never goes over the port, only proofs made with it (hooks/proof.ts).
 import { execFile } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';

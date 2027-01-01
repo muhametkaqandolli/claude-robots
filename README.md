@@ -15,7 +15,7 @@ It also has a page at <http://127.0.0.1:4600> with the same robots and your toke
 
 ## Set up
 
-It needs Windows, the Claude app and Node 20 or newer. Steps 1 and 2 also need the `claude` command (Claude Code for the terminal), which the app alone does not bring. There is nothing else to install: the server comes with the mod and starts by itself.
+It needs Windows or macOS, the Claude app and Node 20 or newer. Steps 1 and 2 also need the `claude` command (Claude Code for the terminal), which the app alone does not bring. There is nothing else to install: the server comes with the mod and starts by itself.
 
 1. `claude plugin marketplace add <this folder>`
 2. `claude plugin install robots@claude-robots`
@@ -37,14 +37,14 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 
 ## What is where
 
-- `hooks/`: the mod. `robots.tsx` and `tasks.tsx` are the two panes, `register.tsx` joins them, `place.ts` finds the folders.
+- `hooks/`: the mod. `robots.tsx` and `tasks.tsx` are the two panes, `register.tsx` joins them, `place.ts` finds the folders, `system.ts` holds what Windows and macOS do differently (for the server: `server/lib/system.mjs`).
 - `server/`: reads Claude Code's logs and answers the pane and the page. No dependencies.
 - `skills/review-project`: what the Review button asks for.
 - Your names, given tasks and board are in `~/.claude/robots`, never in here.
 
 ## Privacy
 
-- The server answers only on this computer, and only your own Windows account: the mod and the server share a key, `~/.claude/robots/key`, that no other account can read, and prove it to each other with every call (`server/lib/key.mjs`, `hooks/proof.ts`). The mod tells the server nothing before that. The page has a key of its own, which can look and open a session, nothing else, and ends with the server. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
+- The server answers only on this computer, and only your own account on it: the mod and the server share a key, `~/.claude/robots/key`, that no other account can read, and prove it to each other with every call (`server/lib/key.mjs`, `hooks/proof.ts`). The mod tells the server nothing before that. The page has a key of its own, which can look and open a session, nothing else, and ends with the server. It uses no tokens. The only outside service it asks is GitHub, through `gh`, for the state of pull requests.
 - It reads `~/.claude/projects` (logs) and `~/.claude/sessions` (what runs now), and never writes there. Commands are never shown, only their description; of a hook, only its script or program.
 - **For this repo:** `node tools/personal.mjs --all` finds home folders, email addresses and your own private words, one per line in `~/.claude/robots/private-words.txt`. Switch it on for every commit with `git config core.hooksPath .githooks`.
 
@@ -113,14 +113,14 @@ A robot shows the pull request its session worked on last, and what it waits for
 ## Mod and server
 
 - It reports every 3 seconds which calls wait for you and the plan limits, and gets everyone's robots back (`POST /api/report`). Without it, "Needs you" also has a 15-second guess and the plan limits are missing.
-- **Alerts:** a message in your other sessions when one needs you, stops on an error or finishes after at least 30 seconds of work, and once per window when a limit won't last (from 50% used). "Sound" in the pane adds a short Windows sound, played once by the server; It is off at first.
+- **Alerts:** a message in your other sessions when one needs you, stops on an error or finishes after at least 30 seconds of work, and once per window when a limit won't last (from 50% used). "Sound" in the pane adds a short sound of the system, played once by the server; It is off at first.
 - **Steps:** "Step 3 of 5" comes from the plan Claude reports with `update_plan` or the usage band's `progress`, read from the logs.
 - **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.
 - "Something else answers on port 4600": another program or another account's dashboard has the port, or an older version of this server still runs. Only one can have it; stop that one.
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
 - **Updates:** a session with a newer mod ends an older server and starts its own, by the version in `.claude-plugin/plugin.json`. An older mod leaves a newer server alone, so sessions on different versions don't take turns. Not while a task is on its way to a session, nor for a server you started yourself.
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it, or raise the version.
-- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three for every pull request (`.github/workflows/tests.yml`), and a type check of the mod.
+- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three on Windows and macOS for every pull request (`.github/workflows/tests.yml`), and a type check of the mod.
 - Type check: `node tools/types.mjs <path of claude.exe>` once per Claude Code version, then `npx --package typescript tsc --project .` (GitHub's TypeScript version is in the workflow).
 
 ## License

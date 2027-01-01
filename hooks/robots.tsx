@@ -4,6 +4,7 @@ import type { EngineInterface, Register, RenderChildren, SessionRateLimit } from
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
 import { readPlace } from './place'
 import { proof } from './proof'
+import { pageCommand, startCommand } from './system'
 import { removeTask } from './tasks'
 import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
 
@@ -16,7 +17,7 @@ const FEW = 5
 const EVERY_MS = 3000
 const START_AGAIN_MS = 60_000
 const LOOK_AGAIN_MS = 5 * 60_000
-const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another Windows account. Stop it, and yours starts by itself.'
+const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another account on this computer. Stop it, and yours starts by itself.'
 const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer.'
 
 const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
@@ -92,7 +93,8 @@ let replacedAt = -Infinity
 let lastAlert: number | null = null
 let asking = false
 let background = true // the setting, read when the session starts
-let elsewhere = false // not on Windows, where the server can't be started
+let isMac = false
+let elsewhere = false // neither Windows nor macOS: the server can't be started
 let again = false
 const looked = new Map<string, number>() // when the app was last asked about a sleeping session
 const fetching = new Set<string>()
@@ -156,9 +158,9 @@ async function startServer($: EngineInterface) {
   const now = await $.clock.now()
   if (now - startedAt < START_AGAIN_MS) return
   startedAt = now
-  const { exitCode } = await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-    `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList '"${$.plugin.root.replace(/'/g, "''")}/${SERVER}"','--idle-exit','10'`])
-  if (exitCode !== 0) throw new Error('no Node') // Start-Process found nothing to start
+  const { argv } = startCommand(isMac, `${$.plugin.root}/${SERVER}`)
+  const { exitCode } = await $.process.run(argv)
+  if (exitCode !== 0) throw new Error('no Node') // nothing to start
   cantStart = false
 }
 
@@ -290,7 +292,8 @@ async function openDashboard($: EngineInterface) {
   try {
     const { ok, text } = await ask($, 'GET', '/api/page')
     if (!ok) throw new Error(text)
-    await $.process.run(['explorer.exe', `${URL_}/#${text}`]) // not localhost: that can be ::1 too, where somebody else may listen
+    const { argv, stdin } = pageCommand(isMac, `${URL_}/#${text}`)
+    await $.process.run(argv, stdin ? { stdin } : undefined) // not localhost: that can be ::1 too, where somebody else may listen
   } catch (err) {
     $.ui.toast(err instanceof NotOurs ? err.message : 'Could not open the dashboard. Try again in a moment.')
   }
@@ -355,8 +358,10 @@ const short = (n: number) => (n < 1000 ? String(n) : n < 1_000_000 ? `${(n / 100
 /** The robots pane, at the start of a session. */
 export async function start($: EngineInterface) {
   waits = []
-  elsewhere = ['macos', 'linux', 'wsl'].includes((await $.session.info()).platform ?? '')
-  if (elsewhere) await update($, problemAtom, () => 'The Robots pane works on Windows only for now. The Tasks pane works here too.')
+  const { platform } = await $.session.info()
+  isMac = platform === 'macos'
+  elsewhere = platform === 'linux' || platform === 'wsl'
+  if (elsewhere) await update($, problemAtom, () => 'The Robots pane works on Windows and macOS only for now. The Tasks pane works here too.')
   if ((await read($, loadedAtom)) === null) {
     const now = await $.clock.now()
     await update($, loadedAtom, () => now)

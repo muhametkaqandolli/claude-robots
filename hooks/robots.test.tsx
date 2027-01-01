@@ -68,9 +68,10 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, pane: 'shown' as 'shown' | 'behind' | 'waits' | 'closed', promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', (_: any, e: any) => { sent.panes.push(e.id); return { value: { isPlaced: true } } })
+  on('ui.panes', () => ({ value: sent.pane === 'closed' ? [] : [{ id: 'robots', title: 'Robots', isShown: sent.pane === 'shown', isFocused: false, isPlaced: sent.pane !== 'waits' }] }))
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
   on('prompt.submit', (_: any, e: any) => { sent.prompts.push(e.text); return { text: e.text } })
   on('mcp.call', (_: any, e: any) => {
@@ -692,6 +693,40 @@ test('another call of the same tool does not end the wait', async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
   await clock.advance(3000)
   expect(sent.reports[sent.reports.length - 1].waiting).toEqual(['Bash'])
+})
+
+test('a hidden pane reports every 9 seconds, and at once when it opens or a call waits for a yes', async ($, on) => {
+  let prompt: string | null = null
+  const { clock, sent } = world(on, () => true, () => [], () => prompt)
+  on('classic.PermissionRequest', () => ({}))
+  const during = async (ms: number) => {
+    const before = sent.reports.length
+    for (let t = 0; t < ms; t += 3000) await clock.advance(3000)
+    return sent.reports.length - before
+  }
+  sent.pane = 'closed'
+  await start($)
+  expect(await during(3000)).toBe(1) // the others see it soon
+  for (const pane of ['closed', 'behind', 'waits'] as const) {
+    sent.pane = pane
+    expect([pane, await during(27_000)]).toEqual([pane, 3])
+  }
+  sent.pane = 'shown'
+  expect(await during(27_000)).toBe(9)
+  sent.pane = 'closed'
+  await during(9000)
+  const before = sent.reports.length
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } } as any)
+  await clock.advance(0)
+  expect([sent.reports.length - before, sent.reports.at(-1).waiting]).toEqual([1, ['Bash']])
+  ;[prompt, sent.promptId] = ['Work on task #1', 'p1']
+  await during(9000)
+  expect([sent.prompts, sent.reports.at(-1).took]).toEqual([['Work on task #1'], 'p1'])
+  const closed = sent.reports.length
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(0)
+  expect(sent.reports.length).toBeGreaterThan(closed) // opened: fresh at once
+  await ui.unmount()
 })
 
 test('a computer without Node is told so, until the server starts', async ($, on) => {

@@ -112,7 +112,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 
 ## Mod and server
 
-- It reports every 3 seconds which calls wait for you and the plan limits, and gets everyone's robots back (`POST /api/report`). Without it, "Needs you" also has a 15-second guess and the plan limits are missing.
+- It reports every 3 seconds, or every 9 while its pane is closed or behind another one, which calls wait for you and the plan limits (a call that starts to wait is told at once), and gets everyone's robots back (`POST /api/report`). Without it, "Needs you" also has a 15-second guess and the plan limits are missing.
 - **Alerts:** a message in your other sessions when one needs you, stops on an error or finishes after at least 30 seconds of work, and once per window when a limit won't last (from 50% used). "Sound" in the pane adds a short sound of the system, played once by the server; It is off at first.
 - **Steps:** "Step 3 of 5" comes from the plan Claude reports with `update_plan` or the usage band's `progress`, read from the logs.
 - **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.

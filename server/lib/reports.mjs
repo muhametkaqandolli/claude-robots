@@ -1,7 +1,7 @@
 // What the robots mod in each Claude Code session tells: which calls wait for the person, and the plan limits.
 import { runsOutAt } from './forecast.mjs';
 
-const FRESH_MS = 15_000; // the mod reports every 3 seconds; after this its session counts as not reporting
+const FRESH_MS = 20_000; // the mod reports every 3 seconds, or 9 while its pane is hidden: one may get lost; after this its session counts as not reporting
 const NAME = /^[\w.:-]{1,120}$/;
 
 export class Reports {

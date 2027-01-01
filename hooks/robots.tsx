@@ -15,6 +15,7 @@ const PANE = 'robots'
 /** To-dos shown before "Show all". */
 const FEW = 5
 const EVERY_MS = 3000
+const HIDDEN_TICKS = 3 // every 9 seconds while nobody sees the pane: still two reports before the server counts this session as gone, and three while a prompt waits
 const START_AGAIN_MS = 60_000
 const LOOK_AGAIN_MS = 5 * 60_000
 const NOT_OURS = 'Something else answers on port 4600: an older version of the dashboard server, another program, or the dashboard of another account on this computer. Stop it, and yours starts by itself.'
@@ -97,6 +98,8 @@ let background = true // the setting, read when the session starts
 let isMac = false
 let elsewhere = false // neither Windows nor macOS: the server can't be started
 let again = false
+let hidden = false // as far as the last look
+let ticks = HIDDEN_TICKS // since the last report
 const looked = new Map<string, number>() // when the app was last asked about a sleeping session
 const fetching = new Set<string>()
 
@@ -182,6 +185,13 @@ async function replaceServer($: EngineInterface) {
   await startServer($)
 }
 
+/** The regular report: less often while the pane is closed or behind another one. */
+async function tick($: EngineInterface) {
+  ticks++
+  hidden = await $.ui.panes().then(panes => !panes.some(p => p.id === PANE && p.isPlaced && p.isShown), () => false)
+  if (!hidden || ticks >= HIDDEN_TICKS) await report($)
+}
+
 /** Tells the dashboard about this session and gets everyone's robots back. */
 async function report($: EngineInterface) {
   if (elsewhere) return
@@ -190,6 +200,7 @@ async function report($: EngineInterface) {
     return
   }
   asking = true
+  ticks = 0
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
@@ -385,7 +396,8 @@ export async function start($: EngineInterface) {
   } catch {
     // none known yet: session.measure brings them
   }
-  $.clock.every(EVERY_MS, () => void report($))
+  ticks = HIDDEN_TICKS // the first one comes soon, so that the others see this session
+  $.clock.every(EVERY_MS, () => void tick($))
   const set = await readPlace($)
   background = set.background
   if (set.open) void $.ui.open({ id: PANE, title: 'Robots' })
@@ -458,6 +470,10 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     seen = true
+    if (hidden) { // it was just opened: what it shows may be 9 seconds old
+      hidden = false
+      void report($)
+    }
     const table = $.ui.resolve(e)
     const { Box, Text, Button, Link } = table
     const Svg = 'Svg' in table ? table.Svg : undefined

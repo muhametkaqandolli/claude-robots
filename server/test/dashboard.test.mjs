@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Logs, describeTool, homeOf, hookLabel, projectOf, toolLabel } from '../lib/logs.mjs';
+import { Logs, describeTool, homeOf, hookLabel, projectOf, repoBeside, toolLabel } from '../lib/logs.mjs';
 import { dayStart, stats } from '../lib/stats.mjs';
 import { appLink, liveSessions, liveStatus } from '../lib/live.mjs';
 import { Alerts } from '../lib/alerts.mjs';
@@ -944,6 +944,33 @@ test('a session is at home only in a project folder itself, not in one of the sa
   const home = (cwd) => homeOf(cwd, 'C:/projects', 'C:/Users/me/.claude/mods');
   assert.deepEqual(['C:\\projects\\web-shop', 'c:/Projects/web-shop/', 'C:\\projects\\web-shop\\.claude\\worktrees\\fix-1', 'C:\\Users\\me\\.claude\\mods', 'C:\\Users\\me\\.claude\\mods\\robots'].map(home), ['web-shop', 'web-shop', 'web-shop', 'mods', 'mods']);
   assert.deepEqual(['D:\\old\\web-shop', 'C:\\projects-old\\web-shop', 'C:\\projects', 'C:\\projects\\', 'D:\\x\\.claude\\mods', 'D:\\old\\general', 'C:\\Temp\\web-shop', '', undefined].map(home), Array(9).fill(null));
+});
+
+test('a git worktree beside its repo counts as that repo, a folder that only looks like one does not', async (t) => {
+  const { dir } = await setup({ 'projects-dir/plain/a.txt': 'x', 'projects-dir/liar/.git': 'gitdir: ../web-shop/.git/worktrees/nope\n', 'projects-dir/module/.git': 'gitdir: ../web-shop/.git/modules/module\n', 'projects-dir/broken/.git': 'nonsense' }, t);
+  const work = path.join(dir, 'projects-dir'), repo = path.join(work, 'Web-Shop'), git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=me', '-c', 'user.email=me', ...args], { stdio: 'pipe' });
+  await fs.mkdir(repo); git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'x');
+  git('worktree', 'add', '-q', path.join(work, 'web-shop-wt')); git('worktree', 'add', '-q', path.join(dir, 'elsewhere'));
+  await fs.mkdir(path.join(work, 'web-shop-wt', 'src')); await fs.cp(path.join(work, 'web-shop-wt'), path.join(work, 'copy'), { recursive: true });
+  const of = (...at) => repoBeside(path.join(...at), work.replaceAll('\\', '/'));
+  assert.deepEqual([await of(work, 'web-shop-wt'), await of(work, 'web-shop-wt', 'src'), await of(work, 'WEB-SHOP-WT')], ['Web-Shop', 'Web-Shop', 'Web-Shop']);
+  for (const at of ['Web-Shop', 'plain', 'liar', 'module', 'broken', 'copy', 'gone', '.']) assert.equal(await of(work, at), null, at);
+  assert.deepEqual([await of(dir, 'elsewhere'), await repoBeside(undefined, work)], [null, null]);
+  const link = path.join(dir, 'link'); await fs.symlink(work, link, 'junction');
+  assert.deepEqual([await repoBeside(path.join(link, 'web-shop-wt'), link), await repoBeside(path.join(link, 'copy'), link)], ['Web-Shop', null], 'the projects folder reached another way than git wrote it');
+  const file = path.join(work, 'web-shop-wt', '.git'), its = /gitdir: (.+)/.exec(await fs.readFile(file, 'utf8'))[1].trim(); // newer versions of git can write both ends relative
+  await fs.rm(file); // git hides it, and Windows doesn't overwrite a hidden file
+  await fs.writeFile(file, `gitdir: ${path.relative(path.dirname(file), its)}\n`); await fs.writeFile(path.join(its, 'gitdir'), `${path.relative(its, file)}\n`);
+  assert.equal(await of(work, 'web-shop-wt'), 'Web-Shop');
+
+  await fs.mkdir(path.join(dir, 'sessions')); await fs.mkdir(path.join(dir, 'robots'));
+  await fs.writeFile(path.join(dir, 'sessions/1.json'), JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: path.dirname(file), startedAt: 1, status: 'idle', hostSessionId: 'local_1' }));
+  await fs.writeFile(path.join(dir, 'robots/board.json'), JSON.stringify({ tasks: [{ num: 1, project: 'web-shop', title: 'T1', status: 'todo', rank: 1 }] }));
+  const { server } = createServer({ claudeDir: dir, projectsDir: work, play: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const [s] = (await (await post('report', { session: 'app', waiting: [] })).json()).sessions; assert.deepEqual([s.project, s.home], ['Web-Shop', 'Web-Shop']);
+  assert.equal((await post('assign', { task: 1, robot: 'local_1' })).status, 204, "it takes the repo's tasks");
 });
 
 test('no POST route answers without the mod\'s header, a new one included', async (t) => {

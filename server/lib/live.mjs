@@ -1,7 +1,7 @@
 // Who is running now. Claude Code keeps one small file per running session in ~/.claude/sessions.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { homeOf, projectOf, toolLabel } from './logs.mjs';
+import { homeOf, projectOf, repoBeside, toolLabel } from './logs.mjs';
 import { branchOf } from './prs.mjs';
 
 const ASKS = new Set(['AskUserQuestion', 'ExitPlanMode']);
@@ -74,7 +74,8 @@ export async function liveSessions({ sessionsDir, projectsDir, logs, reports, pr
     const pr = prs?.get(live?.pr, now) ?? null;
     const key = /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? s.hostSessionId : s.sessionId; // the app's id outlives a /clear
     const reload = await plugins?.since(Math.max(s.startedAt || 0, reports?.loadedAt(s.sessionId) ?? 0), now) ?? [];
-    out.push({ id: s.sessionId, reload, context: reports?.context(s.sessionId, now) ?? null, key, name: crew?.name(key) ?? null, asleep: false, pr, branch: pr?.branch ?? await branchOf(s.cwd), title: s.name || 'New session', project: projectOf(s.cwd, projectsDir), home: homeOf(s.cwd, projectsDir, path.join(path.dirname(sessionsDir), 'mods')), model: live?.model || null, link: appLink(s.hostSessionId),
+    const repo = await repoBeside(s.cwd, projectsDir);
+    out.push({ id: s.sessionId, reload, context: reports?.context(s.sessionId, now) ?? null, key, name: crew?.name(key) ?? null, asleep: false, pr, branch: pr?.branch ?? await branchOf(s.cwd), title: s.name || 'New session', project: repo ?? projectOf(s.cwd, projectsDir), home: repo ?? homeOf(s.cwd, projectsDir, path.join(path.dirname(sessionsDir), 'mods')), model: live?.model || null, link: appLink(s.hostSessionId),
       since: at, startedAt: s.startedAt, helpers, step: ['working', 'needs'].includes(status.state) ? live?.steps.now ?? null : null, ...status, waits: !!runs && status.state === 'done', ...(runs && { doing: runs }) }); // a web server runs for days: such a robot rests
   }
   for (const r of await crew?.asleep(out) ?? []) out.push({ ...r, asleep: true, state: 'resting', waits: false, doing: 'Asleep. Click to go on', model: null, branch: null, pr: null, step: null, helpers: [], reload: [], context: null, since: null, startedAt: 0 });

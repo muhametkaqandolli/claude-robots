@@ -5,7 +5,7 @@ import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
 import {
   KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
   diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject,
-  projects, serialize, updateTask,
+  projects, resolvePath, serialize, updateTask,
 } from './board'
 import type { TaskPatch } from './board'
 import { readPlace } from './place'
@@ -298,6 +298,24 @@ async function remove($: EngineInterface, id: string) {
   $.ui.toast('Task deleted.')
 }
 
+/** The repo in the projects folder that the folder beside it is a git worktree of. Both ends of git's link have to agree. The same as `repoBeside` in server/lib/logs.mjs. */
+async function repoBeside($: EngineInterface, root: string, dir: string): Promise<string | undefined> {
+  const at = resolvePath(dir, root), base = `${dir}/`.toLowerCase()
+  if (!at.toLowerCase().startsWith(base)) return undefined
+  const folder = at.slice(0, base.length) + at.slice(base.length).split('/')[0]
+  try {
+    const git = resolvePath(folder, /^gitdir: (.+)$/m.exec(String(await $.fs.read(`${folder}/.git`)))?.[1] ?? '')
+    const back = resolvePath(git, String(await $.fs.read(`${git}/gitdir`)))
+    // git writes the long path, where ours may be a short one (PROJEC~1) or a link
+    const real = async (path: string) => resolvePath('', (await $.fs.stat(path, { resolve: true })).realPath ?? path).toLowerCase()
+    if ((await real(back)) !== (await real(`${folder}/.git`))) return undefined
+    const its = await real(git), all = `${await real(dir)}/`
+    return its.startsWith(all) ? asProject(/^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(its.slice(all.length))?.[1]) : undefined
+  } catch {
+    return undefined // a repo of its own, whose .git is a folder, or no repo
+  }
+}
+
 /** The task board, at the start of a session. */
 export async function start($: EngineInterface) {
   // A name the engine refuses (2.1.299 made /tasks built in) must not cost the tools and the pane.
@@ -308,7 +326,8 @@ export async function start($: EngineInterface) {
     await update($, shownAtom, () => 0)
     // a session in a project's own folder shows that project and adds tasks to it
     place = await readPlace($)
-    const home = homeProject(await $.session.root(), place.projects) ?? null
+    const root = await $.session.root()
+    const home = (await repoBeside($, root, place.projects)) ?? homeProject(root, place.projects) ?? null
     await update($, homeAtom, () => home)
     const { tasks, version } = await load($)
     shownVersion = version

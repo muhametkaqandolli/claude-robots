@@ -183,6 +183,39 @@ function shared(on: any, text: string) {
   return file
 }
 
+test('a session in a worktree beside a repo files its tasks under that repo', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const files = new Map([[SETTINGS, '{"projects":"C:/PROJEC~1"}'], [FILE, serialize([])], // the short name of C:/projects, which git doesn't write
+    ['C:/projects/web-shop-wt/.git', 'gitdir: C:/projects/web-shop/.git/worktrees/web-shop-wt\n'], ['C:/projects/web-shop/.git/worktrees/web-shop-wt/gitdir', 'C:/projects/web-shop-wt/.git\n'],
+    ['C:/projects/copy/.git', 'gitdir: C:/projects/web-shop/.git/worktrees/web-shop-wt\n']])
+  let root = '', mtime = 1
+  const key = (path: string) => path.replace(/\\/g, '/').replace('PROJEC~1', 'projects')
+  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
+  on('fs.read', ($, e) => {
+    const text = files.get(key(e.path))
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text }
+  })
+  on('fs.write', ($, e) => {
+    files.set(key(e.path), e.text)
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: ++mtime } }
+  })
+  on('fs.stat', ($, e) => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, version: mtime, isLink: false, realPath: key(e.path).replace(/\//g, '\\') } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'board' } }))
+  on('tool.register', ($, e) => ({ value: { tool: `mcp__robots__${e.name}` } }))
+  on('session.root', () => ({ value: root }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  for (root of ['C:\\PROJEC~1\\web-shop-wt\\src', 'C:\\PROJEC~1\\copy', 'C:\\PROJEC~1\\bakery']) {
+    await $.session.start({ cwd: root, surface: 'desktop', isInteractive: true })
+    await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Mine' } as any)
+  }
+  expect(parseBoard(files.get(FILE) ?? '').map(t => t.project)).toEqual(['web-shop', 'copy', 'bakery'])
+})
+
 test('two sessions that change the board at the same moment lose nothing', async ($, on) => {
   mock.clock(on)
   const file = shared(on, START)

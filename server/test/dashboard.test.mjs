@@ -193,6 +193,25 @@ test('running sessions: ended ones and broken files are skipped, results clear a
   assert.deepEqual([list[0].project, list[0].state, list[0].doing], ['sudoku', 'working', 'Run the tests']);
 });
 
+test('a call that never got its answer counts no more once the session runs anew or works on', async (t) => {
+  const ask = (id, at) => answer(id, at, { content: [use(`q-${id}`, 'AskUserQuestion', { questions: [{ question: 'Which colour?' }] })] });
+  const bash = (id, at) => answer(id, at, { content: [use(`b-${id}`, 'Bash', { command: 'x', description: 'Run the tests' })] });
+  const look = async (log, startedAt = NOW - HOUR) => {
+    const { dir, logs } = await setup({ 'sessions/1.json': JSON.stringify({ pid: 1, sessionId: 's1', cwd: 'C:\\projects\\bakery', startedAt, status: 'busy', statusUpdatedAt: NOW }), 'projects/p/s1.jsonl': log }, t);
+    const [s] = await liveSessions({ sessionsDir: path.join(dir, 'sessions'), projectsDir: 'C:/projects', logs, now: NOW, isAlive: () => true });
+    return [s.state, s.doing];
+  };
+  const old = NOW - 30 * 60e3, starts = JSON.stringify({ type: 'call-started', timestamp: iso(old), toolUseId: 'x' });
+  assert.equal((await look([ask('m1', old)]))[0], 'needs', 'an open question waits however long');
+  assert.deepEqual(await look([ask('m1', old)], NOW - 60e3), ['working', 'Thinking'], 'from before a crash');
+  assert.deepEqual(await look([ask('m1', old), bash('m2', NOW)]), ['working', 'Run the tests'], 'newer work');
+  assert.deepEqual(await look([ask('m1', old), answer('m2', NOW)]), ['working', 'Thinking'], 'a newer answer without a call');
+  assert.equal((await look([ask('m1', NOW), bash('m1', NOW)]))[0], 'needs', 'asked together with another call');
+  assert.equal((await look([ask('m1', old), ask('m2', NOW)]))[0], 'needs', 'a new question counts');
+  assert.equal((await look([starts, bash('m1', old)]))[0], 'needs', 'the guess without the mod');
+  assert.deepEqual(await look([starts, bash('m1', old)], NOW - 60e3), ['working', 'Thinking'], 'no guess from an old call');
+});
+
 test('a command, helper or monitor that runs on in the background is not your turn', async (t) => {
   const started = (id, result, at = NOW) => JSON.stringify({ type: 'user', timestamp: iso(at), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, toolUseResult: result });
   const note = (id, status) => `<task-notification>\n<task-id>${id}</task-id>\n${status ? `<status>${status}</status>\n` : ''}</task-notification>`;

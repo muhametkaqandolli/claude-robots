@@ -217,6 +217,7 @@ export class Logs {
     const m = o.message || {}, u = m.usage || {};
     f.live.failed = !!o.isApiErrorMessage;
     f.live.model = m.model;
+    f.live.answer = m.id;
     if (m.id && m.model && m.model !== '<synthetic>') {
       const old = this.messages.get(m.id), out = num(u.output_tokens);
       if (!old) {
@@ -227,7 +228,7 @@ export class Logs {
     for (const c of Array.isArray(m.content) ? m.content : []) {
       if (c?.type !== 'tool_use' || !c.name) continue;
       const starts = c.input?.status === 'doing';
-      f.live.pending.set(c.id, { name: c.name, label: describeTool(c.name, c.input), t, started: false, adds: starts && /^mcp__[\w-]+__task_add$/.test(c.name) ? t : null });
+      f.live.pending.set(c.id, { name: c.name, label: describeTool(c.name, c.input), t, of: m.id, started: false, adds: starts && /^mcp__[\w-]+__task_add$/.test(c.name) ? t : null });
       if (starts && /^mcp__[\w-]+__task_update$/.test(c.name)) this.#pick(Number(String(c.input.id).replace('#', '')), t, f);
       if (c.name === 'TaskStop') f.live.background.delete(c.input?.task_id);
       f.live.steps.take(c.id, c.name, c.input);
@@ -253,4 +254,4 @@ export class Logs {
   }
 }
 
-const newLive = () => ({ pending: new Map(), background: new Map(), failed: false, logsStarts: false, model: null, pr: null, steps: new Steps() });
+const newLive = () => ({ pending: new Map(), background: new Map(), failed: false, logsStarts: false, answer: undefined, model: null, pr: null, steps: new Steps() });

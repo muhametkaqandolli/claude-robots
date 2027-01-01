@@ -28,8 +28,12 @@ Settings are in `~/.claude/robots/settings.json`; the file is optional:
 | `projects` | The folder that holds your projects, one folder each | `~/projects` |
 | `board` | The file of the task board | `~/.claude/robots/board.json` |
 | `sound` | A short sound with an alert | off; the pane has a switch |
+| `open` | `false`: the panes stay closed when a session starts, until you type `/robots` or `/board` | they open by themselves |
+| `background` | `false`: no moving lights and stars behind the robots | they move |
 
-After a change to `projects` or `board`: `/reload-plugins`, and stop the server (it starts again by itself).
+After a change to `projects` or `board`: `/reload-plugins`, and stop the server (it starts again by itself). After a change to `open` or `background`: `/reload-plugins`, or a new session.
+
+Alerts need the server, which only starts where a Robots pane shows. With `open` off, open one once.
 
 ## What is where
 

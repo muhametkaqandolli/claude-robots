@@ -91,6 +91,7 @@ let version: string | null = null // the one this session loaded
 let replacedAt = -Infinity
 let lastAlert: number | null = null
 let asking = false
+let background = true // the setting, read when the session starts
 let elsewhere = false // not on Windows, where the server can't be started
 let again = false
 const looked = new Map<string, number>() // when the app was last asked about a sleeping session
@@ -372,7 +373,9 @@ export async function start($: EngineInterface) {
     // none known yet: session.measure brings them
   }
   $.clock.every(EVERY_MS, () => void report($))
-  void $.ui.open({ id: PANE, title: 'Robots' })
+  const set = await readPlace($)
+  background = set.background
+  if (set.open) void $.ui.open({ id: PANE, title: 'Robots' })
 }
 
 export const register: Register = on => {
@@ -511,7 +514,7 @@ export const register: Register = on => {
     const plan = [['5 hours', view.limits?.five], ['Week', view.limits?.week]] as const
     return (
       <Box flexDirection="column">
-      {Svg && <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden" flexDirection="column"><Svg source={SCENE} alt="Slow lights and stars" /></Box>}
+      {Svg && background && <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden" flexDirection="column"><Svg source={SCENE} alt="Slow lights and stars" /></Box>}
       <Box flexDirection="column" gap={1}>
         <Box position="absolute" width={0} height={0} />{/* lifts this Box above the lights: the desktop app raises only a Box that holds an absolute one, and without it the lights take every click */}
         {problem && <Text color="warning" wrap="wrap">{problem}</Text>}

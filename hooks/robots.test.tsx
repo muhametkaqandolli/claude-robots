@@ -49,7 +49,7 @@ async function mount($: any, what: any) {
     await done
     await settled()
   }
-  return { find: (q: any) => ui.find(q), press: (q: any) => after(ui.press(q)), input: (q: any) => after(ui.input(q)), select: (q: any) => after(ui.select(q)), unmount: () => after(ui.unmount()) }
+  return { find: (q: any) => ui.find(q), findAll: (q: any) => ui.findAll(q), press: (q: any) => after(ui.press(q)), input: (q: any) => after(ui.input(q)), select: (q: any) => after(ui.select(q)), unmount: () => after(ui.unmount()) }
 }
 
 function world(on: any, isUp = () => true, alerts: () => any[] = () => [], prompt: () => string | null = () => null, pct = 62.4, patch: (v: any) => any = v => v) {
@@ -59,9 +59,9 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204 }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_: any, e: any) => { sent.panes.push(e.id); return { value: { isPlaced: true } } })
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
   on('prompt.submit', (_: any, e: any) => { sent.prompts.push(e.text); return { text: e.text } })
   on('mcp.call', (_: any, e: any) => {
@@ -80,6 +80,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('process.run', (_: any, e: any) => { sent.runs.push([...e.argv]); return { value: { exitCode: sent.exitCode, stdout: '', stderr: '' } } })
   on('fs.read', (_: any, e: any) => {
     if (e.path.replace(/\\/g, '/').endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ version: sent.version }) }
+    if (sent.settings !== null && e.path.endsWith('settings.json')) return { value: sent.settings }
     if (!/\.claude\/robots\/key$/.test(e.path.replace(/\\/g, '/'))) {
       if (!sent.readBoard || e.path.endsWith('settings.json')) throw new Error('ENOENT')
       return sent.readBoard()
@@ -137,6 +138,35 @@ test('on another system the pane says it needs Windows, and starts nothing', asy
     await ui.unmount()
   }
   platform = 'windows'
+})
+
+test('the settings keep the panes closed at the start and the background away', async ($, on) => {
+  const { clock, sent } = world(on)
+  for (const [settings, panes, moves] of [
+    [null, ['tasks', 'robots'], true],
+    ['{"open":false}', [], true],
+    ['{"background":false}', ['tasks', 'robots'], false],
+    ['{"open":"no","background":0}', ['tasks', 'robots'], true], // only false turns one off
+    ['null', ['tasks', 'robots'], true],
+    ['{"open":false,', ['tasks', 'robots'], true], // a typo: as without the file
+  ] as const) {
+    sent.settings = settings
+    sent.panes.length = 0
+    await start($)
+    await clock.advance(3000)
+    expect([settings, [...sent.panes].sort()]).toEqual([settings, [...panes].sort()])
+    const ui = await mount($, { ...PANE, surface: 'desktop' })
+    await clock.advance(3000)
+    expect(await ui.find({ key: 'sound' })).toBeDefined()
+    expect([settings, (await ui.findAll({ type: 'Svg' })).some((x: any) => x.props.alt === 'Slow lights and stars')]).toEqual([settings, moves])
+    await ui.unmount()
+  }
+  sent.settings = '{"open":false}'
+  await start($)
+  sent.panes.length = 0
+  await $.command.run({ command: 'robots' })
+  await $.command.run({ command: 'board' })
+  expect(sent.panes).toEqual(['robots', 'tasks']) // typed, they open all the same
 })
 
 test('the pane shows every session, and a press opens that one', async ($, on) => {

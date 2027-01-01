@@ -10,9 +10,10 @@ const DONE_MS = 30 * 60_000; // after that a finished session rests
 const HELPER_MS = 10 * 60_000; // a helper that wrote nothing for so long was most likely cut off
 
 /** One of working, needs, done, failed, resting, with a few words on what it is doing.
+ *  `startedAt`: when Claude Code began to run this session.
  *  `waiting`: the tools that wait for a yes, told by the robots mod; null without it, and then a slow start is a guess. */
-export function liveStatus({ status, statusAt, live, now, waiting = null }) {
-  const pending = [...(live?.pending.values() || [])];
+export function liveStatus({ status, statusAt, live, now, startedAt = 0, waiting = null }) {
+  const pending = [...(live?.pending.values() || [])].filter((p) => p.t >= startedAt && p.of === live.answer); // after a crash or newer work, no answer comes any more
   if (status === 'idle') {
     if (live?.failed) return { state: 'failed', doing: 'Stopped on an error' };
     return now - statusAt < DONE_MS ? { state: 'done', doing: 'Finished. Your turn' } : { state: 'resting', doing: 'Resting' };
@@ -69,7 +70,7 @@ export async function liveSessions({ sessionsDir, projectsDir, logs, reports, pr
       if (!f.sub) live = f.live; else if (now - f.mtime < HELPER_MS) { const h = await helper(file, f); if (h) helpers.push(h); }
     }
     const at = s.statusUpdatedAt || s.updatedAt || s.startedAt || now;
-    const status = liveStatus({ status: s.status, statusAt: at, live, now, waiting: reports?.waiting(s.sessionId, now) });
+    const status = liveStatus({ status: s.status, statusAt: at, live, now, startedAt: s.startedAt, waiting: reports?.waiting(s.sessionId, now) });
     const runs = ['done', 'resting'].includes(status.state) ? stillRunning(live, s.startedAt, now) : null;
     const pr = prs?.get(live?.pr, now) ?? null;
     const key = /^local_[A-Za-z0-9-]{1,64}$/.test(s.hostSessionId || '') ? s.hostSessionId : s.sessionId; // the app's id outlives a /clear

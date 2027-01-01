@@ -4,7 +4,7 @@ export type RobotState = 'working' | 'needs' | 'done' | 'failed' | 'resting'
 export type RobotSession = { id: string; /** Stays the same across restarts. */ key: string; /** The name you gave it. */ name: string | null; /** Named, but its session isn't running. */ asleep: boolean; helpers: RobotHelper[]; /** Plugins that changed since this session loaded them. */ reload: string[]; /** How full its context is, in percent; null when unknown. */ context: number | null; /** Its running queue of to-dos. */ queue: RobotQueue | null; title: string; project: string; /** The project whose own folder it runs in; null elsewhere, also where the folder has a project's name. */ home: string | null; state: RobotState; /** Its turn ended, but it waits for something else than you, such as a command in the background. */ waits: boolean; doing: string; link: string | null; step: RobotStep | null; pr: RobotPr | null; branch: string | null }
 
 /** `current`: the task it works on; `left`: how many come after it; `note`: why it waits. */
-export type RobotQueue = { current: number | null; left: number; done: number; note: string | null }
+export type RobotQueue = { current: number | null; left: number; done: number; /** When the plan limit that holds it back resets; null when none does. */ held: string | null; note: string | null }
 
 /** A subagent at work. */
 export type RobotHelper = { id: string; type: string; task: string; doing: string }

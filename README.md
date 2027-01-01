@@ -75,7 +75,7 @@ A robot with two or more to-dos has "Run all, one by one". It takes them in boar
 
 - The next task starts only after the session reported the last one finished (the mod's tool `queue_task`), or the board says it is done or waiting. A session that just goes quiet stops the queue there, with a message after a minute.
 - A pull request that only waits for your approval counts as finished. The queue approves and merges nothing, and the session's own permissions stay as they are.
-- From 80% of the 5-hour limit or 90% of the week no new task starts until the reset. A task under way goes on.
+- From 80% of the 5-hour limit or 90% of the week no new task starts until the reset. A task under way goes on. The queue says when that is, and "Run anyway" lets it run past that limit until then; the other limit still holds it.
 - "Next task" leaves the current one; "Stop the queue" lets it end by itself. Closing the session ends the queue.
 - While its session sleeps, a queue pauses. Opened within an hour, it goes on; after that the queue ends, also when the computer was off, so that nothing starts by itself days later.
 

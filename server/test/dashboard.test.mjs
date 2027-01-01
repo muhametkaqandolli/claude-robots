@@ -10,7 +10,7 @@ import { dayStart, stats } from '../lib/stats.mjs';
 import { appLink, liveSessions, liveStatus } from '../lib/live.mjs';
 import { Alerts } from '../lib/alerts.mjs';
 import { runsOutAt } from '../lib/forecast.mjs';
-import { finish, newQueue, outcome, step, waitingIn } from '../lib/queue.mjs';
+import { finish, heldBy, newQueue, outcome, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
 import { Crew, nowOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
@@ -610,6 +610,24 @@ test('a queue goes on only when its task is finished', () => {
   const gone = newQueue(); assert.equal(step(gone, { session: undefined, tasks, now: 0 }), null); assert.match(step(gone, { session: undefined, tasks, now: 121_000 }).end, /closed/);
 });
 
+test('Run anyway lets a queue past the limit that holds it, until that one resets', () => {
+  const tasks = [1, 2, 3].map((num) => ({ num, status: 'todo' })), at = (ms) => new Date(ms).toISOString(), week = { pct: 96, resetsAt: at(100_000) }, five = { pct: 2, resetsAt: at(50_000) };
+  const look = (q, limits, now) => step(q, { session: { state: 'resting', since: -1e6 }, tasks, limits, listens: true, now });
+  const { anyway: _, ...old } = newQueue(); // one saved before there was a Run anyway
+  for (const q of [newQueue(), old]) {
+    runAnyway(q, null, 1); runAnyway(q, { five, week: { pct: 89, resetsAt: at(100_000) } }, 1); assert.equal(q.anyway, undefined, 'nothing holds it: nothing to pass');
+    assert.equal(look(q, { five, week }, 1000), null); assert.equal(heldBy(q, { five, week }, 1000).name, 'weekly');
+    runAnyway(q, { five, week }, 2000); assert.deepEqual([q.note, heldBy(q, { five, week }, 2000)], [null, null]);
+    assert.equal(look(q, { five, week }, 3000).send.num, 1); finish(q);
+    assert.equal(look(JSON.parse(JSON.stringify(q)), { five, week }, 4000).send.num, 2, 'the whole queue, also after a restart');
+    const full = { five: { ...five, pct: 80 }, week };
+    assert.equal(look(q, full, 5000), null); assert.match(q.note, /5-hour/, 'the other limit still holds it');
+    runAnyway(q, full, 5000); assert.equal(heldBy(q, full, 5000), null, 'past both');
+    assert.equal(heldBy(q, { five: null, week: { pct: 91, resetsAt: at(900_000) } }, 100_000).name, 'weekly', 'the next week counts again');
+    q.current = 2; assert.equal(heldBy(q, { five: null, week: { pct: 91, resetsAt: at(900_000) } }, 100_000), null, 'a task under way is not held');
+  }
+});
+
 test('a queue pauses while its session sleeps, and never starts by itself after an hour', () => {
   const MIN = 60_000, tasks = [{ num: 1, status: 'todo' }, { num: 2, status: 'todo' }], awake = { state: 'resting', since: 0 }, asleep = { ...awake, asleep: true };
   const look = (q, session, now) => step(q, { session, tasks, limits: null, listens: true, now });
@@ -641,7 +659,8 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   const run = async () => { const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, ...files }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close()); return server; };
   let server = await run();
   const post = (what, body, headers = { 'x-robots-mod': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
-  const report = async () => (await post('report', { session: 'app', waiting: [], limits: null })).json();
+  let limits = null;
+  const report = async () => (await post('report', { session: 'app', waiting: [], limits })).json();
   const until = async (ok) => { for (let i = 0; i < 40; i++) { const r = await report(); if (ok(r)) return r; await new Promise((x) => setTimeout(x, 200)); } assert.fail('waited too long'); };
   const queue = (action) => post('queue', { robot: 'local_1', action });
   assert.equal((await queue('run')).status, 409, 'not listening');
@@ -651,7 +670,7 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   assert.deepEqual([(await post('queue', { robot: 'local_1', action: 'run' }, {})).status, (await queue('fly')).status, (await post('outcome', { session: 'app' })).status], [403, 400, 400]);
   assert.equal((await queue('run')).status, 204);
   assert.match((await until((r) => r.prompt)).prompt, /^Task #1 of the web-shop board, from the queue/);
-  assert.deepEqual((await report()).sessions[0].queue, { current: 1, left: 2, done: 0, note: null });
+  assert.deepEqual((await report()).sessions[0].queue, { current: 1, left: 2, done: 0, held: null, note: null });
   const nowOf1 = async () => (await report()).tasks.find((x) => x.num === 1).now;
   await post('outcome', { session: 'app', outcome: 'needs_you', note: 'Which colour?' }); assert.equal(await nowOf1(), 'asks');
   await post('outcome', { session: 'app', outcome: 'waiting', note: 'CI' }); assert.equal(await nowOf1(), 'waiting', 'not your turn');
@@ -661,7 +680,10 @@ test('the queue over the server: run, report, skip, stop, and it outlives a rest
   assert.equal(await nowOf1(), 'waiting', 'its word too');
   assert.equal((await post('outcome', { session: 'app', outcome: 'finished' })).status, 200);
   assert.match((await until((r) => r.prompt)).prompt, /^Task #2/);
-  await queue('skip'); assert.match((await until((r) => r.prompt)).prompt, /^Task #3/);
+  const resetsAt = new Date(Date.now() + HOUR).toISOString(); limits = { at: 1, five: null, week: { pct: 96, resetsAt } }; await report();
+  await queue('skip'); assert.match((await until((r) => r.sessions[0].queue.note)).sessions[0].queue.note, /weekly limit is 96% used/);
+  assert.equal((await report()).sessions[0].queue.held, resetsAt);
+  assert.equal((await queue('anyway')).status, 204); assert.match((await until((r) => r.prompt)).prompt, /^Task #3/);
   await queue('stop'); assert.equal((await report()).sessions[0].queue, null);
 });
 

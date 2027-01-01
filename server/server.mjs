@@ -13,7 +13,7 @@ import { Crew, fits, goOnPrompt, nowOf, onTask, OUTCOMES, REVIEWS, reviewPrompt,
 import { readPlace } from './lib/place.mjs';
 import { Prs } from './lib/prs.mjs';
 import { Guard, pageOf, readKey } from './lib/key.mjs';
-import { finish, newQueue, outcome, queuePrompt, step, tightLimit, waitingIn } from './lib/queue.mjs';
+import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, tightLimit, waitingIn } from './lib/queue.mjs';
 import { Plugins } from './lib/reload.mjs';
 import { Reports } from './lib/reports.mjs';
 import { robotFile, STATES } from './public/robot.js';
@@ -56,7 +56,7 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
   /** The sessions and tasks as the pane shows them, each robot with its queue. */
   const state = async () => {
     const sessions = await running(), tasks = await tasksFor(sessions);
-    const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, note: q.note ?? (sessions.find((s) => s.key === key)?.asleep ? 'Its session sleeps. Open it within an hour, and it goes on' : null) } : null; };
+    const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, held: heldBy(q, reports.limits(), Date.now())?.resetsAt ?? null, note: q.note ?? (sessions.find((s) => s.key === key)?.asleep ? 'Its session sleeps. Open it within an hour, and it goes on' : null) } : null; };
     /** Its own word on its task, once its turn ended. */
     const said = (s) => (['done', 'resting'].includes(s.state) && !s.asleep ? onTask({ started: crew.started(s.key), queue: crew.queues.get(s.key), robotTasks: tasks.filter((t) => t.robot === s.key) })?.said?.outcome : null);
     /** That word counts first; without one, what still runs in its background. */
@@ -158,7 +158,8 @@ export function createServer({ key: secret, claudeDir, projectsDir, board = path
           if (!q) crew.queues.set(key, newQueue());
         } else if (action === 'stop') crew.queues.delete(key);
         else if (action === 'skip') { if (q && q.current !== null) finish(q); }
-        else return send(400, 'text/plain', 'action must be run, skip or stop');
+        else if (action === 'anyway') { if (q) runAnyway(q, reports.limits(), Date.now()); }
+        else return send(400, 'text/plain', 'action must be run, skip, anyway or stop');
         await crew.save();
         return send(204, 'text/plain');
       }

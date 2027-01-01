@@ -7,10 +7,11 @@ const GONE_MS = 120_000; // a closed session ends its queue
 const AWAY_MS = 3600_000; // so does a long sleep, of the session or the computer, so that opening it days later starts nothing
 const STUCK_MS = 60_000; // tell the person after so long, once per stop
 
-/** The plan limit that is nearly used up, if any: a queue stops there, and the robots mod asks once more. */
-export function tightLimit(l) {
-  if (l?.week && l.week.pct >= 90) return { name: 'weekly', ...l.week };
-  if (l?.five && l.five.pct >= 80) return { name: '5-hour', ...l.five };
+/** The plan limit that is nearly used up, if any: a queue stops there, and the robots mod asks once more.
+ *  `anyway`: the limits the person lets a queue run past, each until its reset. */
+export function tightLimit(l, anyway, now) {
+  if (l?.week && l.week.pct >= 90 && !(anyway?.weekly > now)) return { name: 'weekly', ...l.week };
+  if (l?.five && l.five.pct >= 80 && !(anyway?.['5-hour'] > now)) return { name: '5-hour', ...l.five };
   return null;
 }
 
@@ -24,6 +25,15 @@ export function outcome(q, { how, note }) {
   if (!q || q.current === null) return false;
   if (how === 'finished') finish(q); else { q.how = how; q.note = note || (how === 'waiting' ? 'It waits for something' : 'It needs you'); q.asked = true; q.told = false; q.quietAt = null; }
   return true;
+}
+
+/** The limit that holds this queue back right now, if any. */
+export const heldBy = (q, limits, now) => (q.current === null ? tightLimit(limits, q.anyway, now) : null);
+
+/** "Run anyway": past the limit that holds the queue, until that one resets. The other limit still counts. */
+export function runAnyway(q, limits, now) {
+  const held = heldBy(q, limits, now);
+  if (held) { q.anyway = { ...q.anyway, [held.name]: Date.parse(held.resetsAt) }; q.note = null; }
 }
 
 export function finish(q) { q.past.push(q.current); Object.assign(q, { current: null, began: false, note: null, how: null, asked: false, quietAt: null, told: false }); }
@@ -55,7 +65,7 @@ export function step(q, { session, tasks, limits, listens, now }) {
   }
   const next = waitingIn(q, tasks)[0];
   if (!next) return { end: `${q.past.length} task${q.past.length === 1 ? '' : 's'} finished` };
-  const tight = tightLimit(limits);
+  const tight = tightLimit(limits, q.anyway, now);
   if (tight) { q.note = `Your ${tight.name} limit is ${Math.round(tight.pct)}% used. Goes on after it resets`; return null; }
   if (!listens) { q.note = 'Its session does not answer'; return null; }
   Object.assign(q, { current: next.num, sentAt: now, began: false, note: null, how: null, quietAt: null, told: false });

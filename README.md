@@ -97,7 +97,7 @@ The rules are in `server/lib/queue.mjs`.
 
 ## Reload, open and close sessions
 
-- **Needs /reload-plugins:** a robot says so when an installed plugin or mod changed after its session last loaded them. A minute after the last change every session gets one message too. You type the command yourself: Claude Code doesn't let a mod run it. Skills load by themselves.
+- **Needs /reload-plugins:** a robot says so when an installed plugin or mod changed after its session last loaded them. A minute after the last change every session gets one message too. You type the command yourself: Claude Code doesn't let a mod run it. Skills load by themselves. A mod in `~/.claude/mods` counts once it is installed from there (`claude plugin marketplace add`); before that, Claude Code doesn't load it.
 - **New session** opens the Claude app in the project you pick; the app may ask you to confirm the folder. **Another folder…** opens it without one, so you choose it in the app. Its robot appears after your first message.
 - **New project:** type a name in the pane, or tell Claude in any session to make it a project (the mod's tool `new_project`, which fills in a brief too). It makes the folder with an empty git repository and opens a session there.
 - **Close** archives the session in the app, after a second press. Not for the session you are in, one that is working or waits for you, or one in a terminal.

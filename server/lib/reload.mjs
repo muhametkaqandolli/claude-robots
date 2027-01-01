@@ -6,7 +6,7 @@ const LOOK_MS = 5000;
 const CODE = /\.(tsx?|m?js|json|md)$/, NOT_LOADED = /\.test\.|(^|[\\/])(README\.md|CLAUDE\.md|tsconfig\.json|types[\\/].*)$|^(server|tools)[\\/]/i; // this mod's own server is restarted, not reloaded
 const read = async (f) => { try { return JSON.parse(await fs.readFile(f, 'utf8')); } catch { return null; } };
 
-const SKIP = /^(\.git|node_modules|server|tools)$/i; // in a plugin's own folder: big, and no session loads them
+const SKIP = /^(\.git|node_modules|server|tools|skills)$/i; // in a plugin's own folder: no session loads them, and skills load by themselves
 
 /** When a file of this plugin that a session loads was last saved; 0 without one. */
 async function savedAt(dir) {

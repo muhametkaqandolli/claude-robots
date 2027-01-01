@@ -60,6 +60,7 @@ Names and to-dos are edited in the Robots pane; the website only shows them. Bot
 - **To-dos:** the open tasks of the board, the ones that wait for someone else last. Give one to a robot: it leaves the list and shows on that robot's card. Press Start there: its session gets the task as a prompt, after the turn it is in. The session has to be running with the robots mod loaded.
 - **Review:** a free robot of a project has a Review button: pick Bugs & security (missing tests too), Speed & simpler code, Design & features, or Everything. For a single topic, type `/robots:review-project security` in the session. Its session gets the prompt and follows the mod's skill `review-project`, which adds up to 10 to-dos with priority and impact and changes no code.
 - **Titles** are one line of at most 200 characters, also in the prompt a robot gets. A longer new one stands in full in the task's note.
+- **Edit:** open a task in the Tasks pane and press Edit to change its title, note, priority or impact. If another session changed the same words meanwhile, Save says so first.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in the queue too; one without labels counts as medium.
 - **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone, but stays with one that sleeps.
 - **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.

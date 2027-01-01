@@ -66,6 +66,106 @@ test('the board draws on desktop and terminal, and Done moves a task with a burs
   await ui.unmount()
 })
 
+test('a task is edited in the pane, and what another session wrote meanwhile is not lost', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
+  const files = new Map([[FILE, START]])
+  const key = (path: string) => path.replace(/\\/g, '/')
+  let mtime = 1
+  on('fs.exists', ($, e) => ({ value: files.has(key(e.path)) }))
+  on('fs.read', ($, e) => ({ value: files.get(key(e.path)) ?? '' }))
+  on('fs.write', ($, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== mtime) return { value: { isSet: false, version: mtime } }
+    files.set(key(e.path), e.text)
+    mtime++
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: mtime } }
+  })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: mtime, version: mtime, isLink: false } }))
+  const toasts: string[] = []
+  on('ui.toast', ($, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  const a7 = () => parseBoard(files.get(FILE) ?? '').find(t => t.id === 'a7')
+  const theirs = (patch: object) => {
+    files.set(FILE, serialize(updateTask(parseBoard(files.get(FILE) ?? ''), 'a7', patch, '2026-12-30')))
+    mtime++
+  }
+  const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  await ui.input({ key: 'add:0', text: 'Recipes' }) // the board loads on the first change
+  const open = async () => {
+    await ui.press({ key: 'edit:a7' })
+    expect(await ui.find({ key: 'mv:a7:doing' })).toBeUndefined()
+  }
+  const type = (field: string, text: string) => ui.input({ key: `${field}:a7`, text, kind: 'change' })
+
+  await ui.press({ key: 't:a7' })
+  await open()
+  expect((await ui.find({ key: 'note:a7' }))?.props.value).toBe('With a header row.')
+  await type('title', 'Export the\norders') // both fields, then Save
+  await type('note', 'With a header row.\nAnd totals. ')
+  await ui.press({ key: 'save:a7' })
+  expect([a7()?.title, a7()?.note, a7()?.num, a7()?.status]).toEqual(['Export the orders', 'With a header row.\nAnd totals.', 1, 'todo'])
+  expect(await ui.find({ key: 'save:a7' })).toBeUndefined()
+
+  await open() // Enter in one field saves the other too
+  await type('title', 'Export orders')
+  await ui.input({ key: 'note:a7', text: 'Short' })
+  expect([a7()?.title, a7()?.note]).toEqual(['Export orders', 'Short'])
+
+  await open() // nothing of a cancelled one stays
+  await type('title', 'Nonsense')
+  await ui.press({ key: 'f:waiting' }) // drawn anew, the field shows what Save would write
+  expect(await ui.find({ key: 'title:a7' })).toBeUndefined()
+  await ui.press({ key: 'f:all' })
+  expect((await ui.find({ key: 'title:a7' }))?.props.value).toBe('Nonsense')
+  await ui.press({ key: 'cancel:a7' })
+  await open()
+  await ui.press({ key: 'save:a7' })
+  expect(a7()?.title).toBe('Export orders')
+
+  await open()
+  for (const bad of [' \n ', 'x'.repeat(201)]) {
+    await type('title', bad)
+    await ui.press({ key: 'save:a7' })
+    expect(toasts.pop()).toMatch(/needs a title|at most 200/)
+  }
+  expect(a7()?.title).toBe('Export orders')
+  await type('title', 'Export all orders')
+  theirs({ note: 'Theirs' }) // another field: both stay
+  await ui.press({ key: 'save:a7' })
+  expect([a7()?.title, a7()?.note]).toEqual(['Export all orders', 'Theirs'])
+
+  await open()
+  await type('note', 'Mine')
+  theirs({ note: 'Theirs again' }) // the same field: said first
+  await ui.press({ key: 'save:a7' })
+  expect([a7()?.note, toasts.pop()]).toEqual(['Theirs again', expect.stringMatching(/^Another session changed/)])
+  expect(await ui.find({ key: 'save:a7' })).toBeDefined()
+  await ui.press({ key: 'save:a7' })
+  expect(a7()?.note).toBe('Mine')
+
+  await open()
+  await type('note', 'Still typing')
+  await ui.press({ key: 'priority:a7:high' })
+  await ui.press({ key: 'impact:a7:low' })
+  expect([a7()?.priority, a7()?.impact, a7()?.note]).toEqual(['high', 'low', 'Mine'])
+  await ui.press({ key: 'priority:a7:high' })
+  expect(a7()?.priority).toBe(null)
+  await ui.press({ key: 'save:a7' })
+  expect([a7()?.note, a7()?.impact]).toEqual(['Still typing', 'low'])
+
+  await open()
+  files.set(FILE, serialize(parseBoard(files.get(FILE) ?? '').filter(t => t.id !== 'a7')))
+  mtime++
+  await type('note', 'Too late')
+  await ui.press({ key: 'save:a7' })
+  expect([a7(), toasts.pop()]).toEqual([undefined, 'That task is not on the board any more.'])
+  await clock.advance(5000)
+  await ui.unmount()
+})
+
 test('the pane shows one project at a time, and a task typed in goes to the one shown', async ($, on) => {
   mock.clock(on)
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })

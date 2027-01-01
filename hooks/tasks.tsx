@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
+import type { BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
 import {
   KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
   diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseQuick, pickProject,
@@ -24,6 +24,7 @@ const projectAtom = atom({ plugin: 'robots', key: 'boardProject' } as const, nul
 const homeAtom = atom({ plugin: 'robots', key: 'home' } as const, null)
 const selectedAtom = atom({ plugin: 'robots', key: 'selected' } as const, null)
 const armedAtom = atom({ plugin: 'robots', key: 'armed' } as const, null)
+const editingAtom = atom({ plugin: 'robots', key: 'editing' } as const, null)
 const filterAtom = atom({ plugin: 'robots', key: 'filter' } as const, 'all')
 const showAllAtom = atom({ plugin: 'robots', key: 'showAllDone' } as const, false)
 const effectsAtom = atom({ plugin: 'robots', key: 'effects' } as const, [])
@@ -131,6 +132,8 @@ let shownVersion: number | undefined
 let writing: Promise<unknown> = Promise.resolve()
 let ticker: { cancel: () => void } | undefined
 let busy = false
+/** What is typed into the task being edited, which its fields show and Save writes, and what the board held when that began. */
+let draft: { id: string; title: string; note: string; base: { title: string; note: string } } | null = null
 
 async function today($: EngineInterface) {
   return dayOf(await $.clock.now())
@@ -288,6 +291,50 @@ async function quickAdd($: EngineInterface, text: string) {
   await update($, addKeyAtom, n => n + 1)
 }
 
+async function edit($: EngineInterface, { id, title, note }: BoardTask) {
+  draft = { id, title, note, base: { title, note } }
+  await update($, editingAtom, () => id)
+}
+
+async function endEdit($: EngineInterface) {
+  draft = null
+  await update($, editingAtom, () => null)
+}
+
+/** Saves the fields that were changed. What another session wrote into the same field meanwhile is only replaced on a second Save. */
+async function save($: EngineInterface) {
+  const mine = draft
+  if (!mine) return
+  const typed = { title: oneLine(mine.title), note: mine.note.trim() }
+  const changed = (['title', 'note'] as const).filter(k => typed[k] !== mine.base[k])
+  if (!typed.title) return $.ui.toast('A task needs a title.')
+  if (changed.includes('title') && isTooLong(typed.title)) return $.ui.toast(`A title has at most ${TITLE_MAX} characters. Put the rest in the note.`)
+  const day = await today($)
+  let found: BoardTask | undefined
+  let isTheirs = false
+  try {
+    await mutate($, tasks => {
+      const t = found = tasks.find(x => x.id === mine.id)
+      isTheirs = t !== undefined && changed.some(k => t[k] !== mine.base[k] && t[k] !== typed[k])
+      return isTheirs ? tasks : updateTask(tasks, mine.id, Object.fromEntries(changed.map(k => [k, typed[k]])), day)
+    })
+  } catch {
+    return $.ui.toast("Couldn't save the task. Try again.")
+  }
+  if (found && isTheirs) {
+    mine.base = { title: found.title, note: found.note }
+    return $.ui.toast('Another session changed this task meanwhile. Save again to replace its words with yours, or Cancel to see them.', { timeoutMs: 12_000 })
+  }
+  if (!found) $.ui.toast('That task is not on the board any more.')
+  if (draft === mine) await endEdit($)
+}
+
+/** Sets a label, or takes it away when it is the one the task has. */
+async function setLevel($: EngineInterface, id: string, which: 'priority' | 'impact', level: BoardLevel) {
+  const day = await today($)
+  await mutate($, tasks => updateTask(tasks, id, { [which]: tasks.find(t => t.id === id)?.[which] === level ? null : level }, day))
+}
+
 async function remove($: EngineInterface, id: string) {
   if ((await read($, armedAtom)) !== id) {
     await update($, armedAtom, () => id)
@@ -325,6 +372,7 @@ export async function start($: EngineInterface) {
   for (const tool of TOOLS) await $.tool.register({ ...tool, inputSchema: { ...tool.inputSchema } })
   try {
     await update($, shownAtom, () => 0)
+    await endEdit($) // what was typed is gone with a reload
     // a session in a project's own folder shows that project and adds tasks to it
     place = await readPlace($)
     const root = await $.session.root()
@@ -425,6 +473,7 @@ export const register: Register = on => {
     const { project, tasks, names } = await current($, all)
     const selected = await read($, selectedAtom)
     const armed = await read($, armedAtom)
+    const editing = await read($, editingAtom)
     const filter: BoardFilter = await read($, filterAtom)
     const showAll = await read($, showAllAtom)
     const effects = await read($, effectsAtom)
@@ -444,6 +493,7 @@ export const register: Register = on => {
       const glyph = fx?.kind === 'done' ? (SPARK[frame % SPARK.length] ?? '✦')
         : GLYPH[t.status]
       const isOpen = selected === t.id
+      const typed = Input && editing === t.id && draft?.id === t.id ? draft : null
       const tag = KIND_TAG[t.kind]
       const ref = t.ref ? ` ${cut(t.ref, 10)}` : ''
       const num = `#${t.num} `
@@ -458,10 +508,35 @@ export const register: Register = on => {
       const when = t.done_on ? `done ${fmtDay(t.done_on)}` : t.created ? `added ${fmtDay(t.created)}` : ''
       return (
         <Box key={`row:${t.id}`} flexDirection="column">
-          <Button key={`t:${t.id}`} plain onPress={() => void update($, selectedAtom, s => (s === t.id ? null : t.id))}>
+          <Button key={`t:${t.id}`} plain onPress={() => void (async () => {
+            await endEdit($)
+            await update($, selectedAtom, s => (s === t.id ? null : t.id))
+          })()}>
             {parts}
           </Button>
-          {isOpen && (
+          {isOpen && Input && typed && (
+            <Box flexDirection="column" paddingLeft={2} marginBottom={1} gap={1}>
+              <Input key={`title:${t.id}`} label="Title " value={typed.title} submitLabel="save" autoFocus
+                onInput={value => { if (draft) draft.title = value }}
+                onSubmit={value => { if (draft) draft.title = value; void save($) }} />
+              <Input key={`note:${t.id}`} label="Note " value={typed.note} rows={5} submitLabel="save" placeholder="Why, and what it needs"
+                onInput={value => { if (draft) draft.note = value }}
+                onSubmit={value => { if (draft) draft.note = value; void save($) }} />
+              {(['priority', 'impact'] as const).map(which => (
+                <Box key={`set:${which}`} flexWrap="wrap" columnGap={2}>
+                  <Text dimColor>{which === 'priority' ? 'Priority' : 'Impact'}</Text>
+                  {LEVELS.map(l => (
+                    <Button key={`${which}:${t.id}:${l}`} plain dimColor={t[which] !== l} label={`${t[which] === l ? '●' : '○'} ${l}`} onPress={() => void setLevel($, t.id, which, l)} />
+                  ))}
+                </Box>
+              ))}
+              <Box columnGap={1}>
+                <Button key={`save:${t.id}`} label="Save" variant="primary" onPress={() => void save($)} />
+                <Button key={`cancel:${t.id}`} label="Cancel" onPress={() => void endEdit($)} />
+              </Box>
+            </Box>
+          )}
+          {isOpen && !typed && (
             <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
               {t.note ? <Text wrap="wrap">{t.note}</Text> : <Text dimColor>No notes.</Text>}
               <Text dimColor>{[KIND_NAME[t.kind], labels(t), t.ref, when].filter(Boolean).join(' · ')}</Text>
@@ -469,6 +544,7 @@ export const register: Register = on => {
                 {STATUSES.filter(s => s !== t.status).map(s => (
                   <Button key={`mv:${t.id}:${s}`} label={MOVE[s]} variant={s === 'done' ? 'primary' : undefined} onPress={() => void move($, t.id, s)} />
                 ))}
+                {Input && <Button key={`edit:${t.id}`} label="Edit" onPress={() => void edit($, t)} />}
                 <Button key={`del:${t.id}`} label={armed === t.id ? 'Really delete?' : 'Delete'} dimColor={armed !== t.id} onPress={() => void remove($, t.id)} />
               </Box>
             </Box>

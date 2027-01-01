@@ -101,6 +101,8 @@ declare module 'claude-code' {
       home: string | null
       selected: string | null
       armed: string | null
+      /** The task being edited; null while none is. */
+      editing: string | null
       filter: BoardFilter
       showAllDone: boolean
       effects: BoardEffect[]

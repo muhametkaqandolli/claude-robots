@@ -468,6 +468,13 @@ test('a pull request says what it waits for, most pressing first', () => {
   assert.equal(of({ statusCheckRollup: [{ context: 'old', state: 'ERROR' }] }), 'critical: CI failed: old');
   assert.equal(of({ mergeable: 'CONFLICTING' }), 'critical: has a merge conflict');
   assert.equal(of({ mergeable: 'UNKNOWN' }), 'busy: CI green, GitHub still checks for conflicts');
+  assert.equal(of({ mergeStateStatus: 'UNKNOWN' }), 'busy: CI green, GitHub still checks for conflicts');
+  assert.equal(of({ mergeStateStatus: 'BLOCKED' }), 'warning: blocked by a rule on GitHub, CI green');
+  assert.equal(of({ mergeStateStatus: 'BLOCKED', statusCheckRollup: [] }), 'warning: blocked by a rule on GitHub, no CI');
+  assert.equal(of({ mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' }), 'warning: needs a review, CI green', 'the reason, where it is known');
+  assert.equal(of({ mergeStateStatus: 'BLOCKED', statusCheckRollup: [run('a', '')] }), 'busy: CI running, 0 of 1 done');
+  assert.equal(of({ mergeStateStatus: 'BEHIND' }), 'warning: needs an update from its base branch, CI green');
+  for (const mergeStateStatus of ['CLEAN', 'HAS_HOOKS', 'UNSTABLE']) assert.equal(of({ mergeStateStatus }), 'good: ready to merge, CI green', mergeStateStatus);
   assert.equal(of({ isDraft: true }), 'quiet: draft, CI green');
   assert.equal(of({ reviewDecision: 'CHANGES_REQUESTED' }), 'warning: changes requested, CI green');
   assert.equal(of({ reviewDecision: 'REVIEW_REQUIRED' }), 'warning: needs a review, CI green');

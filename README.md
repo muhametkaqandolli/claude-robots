@@ -96,7 +96,7 @@ The rules are in `server/lib/queue.mjs`.
 
 ## Pull requests and CI
 
-A robot shows the pull request its session worked on last, and what it waits for: CI running or failed, a conflict, a review, or ready to merge.
+A robot shows the pull request its session worked on last, and what it waits for: CI running or failed, a conflict, a review, a rule on GitHub that blocks it, an update from its base branch, or ready to merge.
 
 - Claude Code writes the link between a session and its PR into the log (`pr-link`). Without a PR the robot shows the branch of the session's folder, unless it is `main` or `master`.
 - The state comes from `gh pr view` with your GitHub login, only reading: every 30 seconds while something moves, else every 2 minutes. Of a check that ran twice, the newest run counts.

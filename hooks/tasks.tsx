@@ -4,8 +4,8 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
 import {
   KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
-  diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject,
-  projects, resolvePath, serialize, updateTask,
+  diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseQuick, pickProject,
+  projects, readBoard, resolvePath, serialize, updateTask,
 } from './board'
 import type { TaskPatch } from './board'
 import { readPlace } from './place'
@@ -142,7 +142,7 @@ async function boardFile($: EngineInterface) {
 }
 
 /** The board and the version it was read at: asked before reading, so that a write in between counts as newer. */
-async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; version: number }> {
+async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; version: number }> {
   const FILE = await boardFile($)
   if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
   for (let n = 1; ; n++) {
@@ -150,7 +150,7 @@ async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; version: 
     if (version === undefined) throw new Error('the board has no version to write against')
     const text = String(await $.fs.read(FILE))
     try {
-      return { tasks: parseBoard(text), version }
+      return { ...readBoard(text), version }
     } catch (err) { // another session is writing it
       if (n === TRIES) throw err
       await $.clock.sleep(AGAIN_MS)
@@ -201,15 +201,16 @@ async function show($: EngineInterface, next: BoardTask[], quiet = false) {
 }
 
 /** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time.
- *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once. */
-function mutate($: EngineInterface, fn: (tasks: BoardTask[]) => BoardTask[]): Promise<BoardTask[]> {
+ *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once.
+ *  `last`: the last number the board gave. */
+function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number) => BoardTask[]): Promise<BoardTask[]> {
   const run = writing.then(async () => {
     const FILE = await boardFile($)
     for (let n = 1; n <= TRIES; n++) {
       if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS) // several at once: not all in step again
-      const { tasks, version } = await load($)
-      const next = fn(tasks)
-      const written = await $.fs.write(FILE, serialize(next), { ifVersion: version })
+      const { tasks, last, version } = await load($)
+      const next = fn(tasks, last)
+      const written = await $.fs.write(FILE, serialize(next, last), { ifVersion: version })
       if (!written.isSet) continue
       shownVersion = written.version
       await show($, next)
@@ -283,7 +284,7 @@ async function quickAdd($: EngineInterface, text: string) {
   const status: BoardStatus = filter === 'doing' || filter === 'waiting' ? filter : 'todo'
   const { project } = await current($, await read($, tasksAtom))
   const day = await today($)
-  await mutate($, tasks => addTask(tasks, { title, project, kind, status }, day).tasks)
+  await mutate($, (tasks, last) => addTask(tasks, { title, project, kind, status }, day, last).tasks)
   await update($, addKeyAtom, n => n + 1)
 }
 
@@ -373,8 +374,8 @@ export const register: Register = on => {
     const home = (await read($, homeAtom)) ?? undefined
     const day = await today($)
     let added: BoardTask | undefined
-    await mutate($, tasks => {
-      const result = addTask(tasks, { title, project: project ?? home, note: str(e.note), kind: asKind(e.kind), status: asStatus(e.status), priority: asLevel(e.priority), impact: asLevel(e.impact), ref: str(e.ref) }, day)
+    await mutate($, (tasks, last) => {
+      const result = addTask(tasks, { title, project: project ?? home, note: str(e.note), kind: asKind(e.kind), status: asStatus(e.status), priority: asLevel(e.priority), impact: asLevel(e.impact), ref: str(e.ref) }, day, last)
       added = result.task
       return result.tasks
     })

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, resolvePath, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, serialize, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -47,6 +47,20 @@ test('next up is the task in progress, else the top of To do', () => {
   const tasks = parseBoard(BOARD)
   expect(nextUp(tasks)?.id).toBe('status')
   expect(nextUp(updateTask(tasks, 'a7', { status: 'doing' }, '2026-10-15'))?.id).toBe('a7')
+})
+
+test('the number of a deleted task is never given again', () => {
+  const { tasks, last } = readBoard('{"version":1,"tasks":[{"id":"a","title":"A","num":4},{"id":"b","title":"B","num":9}]}') // from before it was kept
+  expect(last).toBe(9)
+  const without = readBoard(serialize(tasks.filter(t => t.num !== 9), last))
+  expect([without.last, without.tasks.map(t => t.num)]).toEqual([9, [4]])
+  const { tasks: after, task } = addTask(without.tasks, { title: 'C' }, '2026-10-15', without.last)
+  expect(task.num).toBe(10)
+  expect(readBoard(serialize(after, without.last)).last).toBe(10)
+  expect(readBoard(serialize([], 10)).last).toBe(10) // also with nothing left
+  expect(readBoard('{"last":9,"tasks":[{"id":"a","title":"A"}]}').tasks[0]?.num).toBe(10) // one typed into the file by hand
+  for (const odd of ['"x"', '-3', '1.5', 'null', '1e300']) expect(readBoard(`{"last":${odd},"tasks":[{"id":"a","title":"A","num":4}]}`).last).toBe(4)
+  for (const empty of ['[]', 'null', '{}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0 })
 })
 
 test('typed prefixes set the kind', () => {

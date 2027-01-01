@@ -9,5 +9,6 @@ What it does and where things are: [README.md](README.md). Rules for changing it
 - A mod may hook an event without a matcher only once, so `hooks/register.tsx` holds the shared `session.start`.
 - `$` may only be passed to functions declared at the top of a file.
 - Pane and server belong together: change both, then `/reload-plugins` in each session (the owner types it; a mod can't) and restart the server on port 4600, only if its command line ends in `server.mjs --idle-exit 10`.
+- A change to the mod or the server raises the version in `.claude-plugin/plugin.json`: by it a newer mod replaces an older server that still runs.
 - Desktop drawing: the app ignores `position="relative"`. A Box is drawn (and clicked) above an absolute one only if it holds an absolute Box itself, so a layer behind needs an empty absolute child in the content after it. The mod tests don't notice: they press by key, not by place.
 - Check with `npm test`, `claude plugin test .`, `claude plugin validate .`, then try it in a throwaway session with `--plugin-dir`, a copy on another port and a test board, never the live one.

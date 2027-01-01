@@ -42,7 +42,8 @@ export async function repoBeside(cwd, projectsDir) {
     const file = path.resolve(projectsDir, name, '.git');
     const git = path.resolve(path.dirname(file), /^gitdir: (.+)$/m.exec(await fs.readFile(file, 'utf8'))[1].trim());
     const back = path.resolve(git, (await fs.readFile(path.join(git, 'gitdir'), 'utf8')).trim());
-    return back.toLowerCase() === file.toLowerCase() ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(projectsDir, git)))?.[1] ?? null : null;
+    const [root, its, own, named] = await Promise.all([projectsDir, git, file, back].map((p) => fs.realpath(p))); // git writes the long path, where ours may be a short one (RUNNER~1) or a link
+    return named === own ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(root, its)))?.[1] ?? null : null;
   } catch { return null; } // a repo of its own, whose .git is a folder, or no repo
 }
 

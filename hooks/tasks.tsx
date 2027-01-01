@@ -305,10 +305,12 @@ async function repoBeside($: EngineInterface, root: string, dir: string): Promis
   const folder = at.slice(0, base.length) + at.slice(base.length).split('/')[0]
   try {
     const git = resolvePath(folder, /^gitdir: (.+)$/m.exec(String(await $.fs.read(`${folder}/.git`)))?.[1] ?? '')
-    const repo = git.toLowerCase().startsWith(base) ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(git.slice(base.length))?.[1] : undefined
-    if (!repo) return undefined
     const back = resolvePath(git, String(await $.fs.read(`${git}/gitdir`)))
-    return back.toLowerCase() === `${folder}/.git`.toLowerCase() ? asProject(repo) : undefined
+    // git writes the long path, where ours may be a short one (PROJEC~1) or a link
+    const real = async (path: string) => resolvePath('', (await $.fs.stat(path, { resolve: true })).realPath ?? path).toLowerCase()
+    if ((await real(back)) !== (await real(`${folder}/.git`))) return undefined
+    const its = await real(git), all = `${await real(dir)}/`
+    return its.startsWith(all) ? asProject(/^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(its.slice(all.length))?.[1]) : undefined
   } catch {
     return undefined // a repo of its own, whose .git is a folder, or no repo
   }

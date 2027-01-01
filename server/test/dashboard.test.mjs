@@ -956,6 +956,8 @@ test('a git worktree beside its repo counts as that repo, a folder that only loo
   assert.deepEqual([await of(work, 'web-shop-wt'), await of(work, 'web-shop-wt', 'src'), await of(work, 'WEB-SHOP-WT')], ['Web-Shop', 'Web-Shop', 'Web-Shop']);
   for (const at of ['Web-Shop', 'plain', 'liar', 'module', 'broken', 'copy', 'gone', '.']) assert.equal(await of(work, at), null, at);
   assert.deepEqual([await of(dir, 'elsewhere'), await repoBeside(undefined, work)], [null, null]);
+  const link = path.join(dir, 'link'); await fs.symlink(work, link, 'junction');
+  assert.deepEqual([await repoBeside(path.join(link, 'web-shop-wt'), link), await repoBeside(path.join(link, 'copy'), link)], ['Web-Shop', null], 'the projects folder reached another way than git wrote it');
   const file = path.join(work, 'web-shop-wt', '.git'), its = /gitdir: (.+)/.exec(await fs.readFile(file, 'utf8'))[1].trim(); // newer versions of git can write both ends relative
   await fs.rm(file); // git hides it, and Windows doesn't overwrite a hidden file
   await fs.writeFile(file, `gitdir: ${path.relative(path.dirname(file), its)}\n`); await fs.writeFile(path.join(its, 'gitdir'), `${path.relative(its, file)}\n`);

@@ -25,8 +25,6 @@ jobs:
           node-version: 24
       - name: No home folders or email addresses
         run: node tools/personal.mjs --all
-      - name: Measure (temporary)
-        run: node server/test/diag.mjs
       - name: Server tests
         run: npm test
       - name: Claude Code, for the mod's own tests (they need no login)

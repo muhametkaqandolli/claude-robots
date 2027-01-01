@@ -279,7 +279,7 @@ test('reports: wrong ones are refused, old ones expire, the newest limits win un
   assert.equal(r.limits(NOW), null);
   assert.ok(r.take(ok, NOW));
   assert.ok(r.take({ session: 'older', waiting: [], limits: { at: 1, five: null, week: { ...week, pct: 5 } } }, NOW));
-  assert.deepEqual([r.waiting('s', NOW), r.waiting('older', NOW), r.waiting('none', NOW), r.waiting('s', NOW + 16_000)], [['Bash'], [], null, null]);
+  assert.deepEqual([r.waiting('s', NOW), r.waiting('older', NOW), r.waiting('none', NOW), r.waiting('s', NOW + 19_000), r.waiting('s', NOW + 21_000)], [['Bash'], [], null, ['Bash'], null], 'one report of a hidden pane, every 9 seconds, may get lost');
   assert.equal(r.limits(NOW).week.pct, 40);
   assert.deepEqual(r.limits(NOW + 2 * HOUR), { five: null, week: { ...week, runsOutAt: null } });
 });

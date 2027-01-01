@@ -68,7 +68,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', () => ({ value: true }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', (_: any, e: any) => { sent.panes.push(e.id); return { value: { isPlaced: true } } })
   on('ui.toast', (_: any, e: any) => { sent.toasts.push(e.text); return { value: undefined } })
@@ -126,7 +126,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     }
     if (e.url.endsWith('/api/hello')) return reply('')
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
-    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt() })) }
+    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt(), promptId: sent.promptId })) }
     if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review|gone)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     if (e.url.endsWith('/api/quit')) {
@@ -624,6 +624,24 @@ test('a started task becomes a prompt here, once', async ($, on) => {
   prompt = 'Work on task #1'
   await clock.advance(9000)
   expect(sent.prompts).toEqual(['Work on task #1'])
+})
+
+test('a prompt that comes again runs once, and the server hears at once that it arrived', async ($, on) => {
+  let prompt: string | null = null
+  const { clock, sent } = world(on, () => true, () => [], () => prompt)
+  await start($)
+  await clock.advance(3000)
+  expect(sent.reports.at(-1).took).toBe(null)
+  const before = sent.reports.length
+  ;[prompt, sent.promptId] = ['Work on task #1', 'p1']
+  await clock.advance(3000)
+  expect(sent.reports.slice(before).map((r: any) => r.took)).toEqual([null, 'p1'])
+  await clock.advance(6000) // the server didn't hear it: the same one comes again
+  expect(sent.prompts).toEqual(['Work on task #1'])
+  sent.promptId = 'p2' // Start, pressed again
+  await clock.advance(6000)
+  expect(sent.prompts).toEqual(['Work on task #1', 'Work on task #1'])
+  expect(sent.reports.at(-1).took).toBe('p2')
 })
 
 test('an alert shows once, not for this session and not for what happened before', async ($, on) => {

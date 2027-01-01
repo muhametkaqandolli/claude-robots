@@ -621,7 +621,7 @@ test('names keep a robot while it sleeps, and tasks follow the board', async (t)
   assert.deepEqual(await c.tasks(), []);
   assert.doesNotMatch(await fs.readFile(files.file, 'utf8'), /"1"/, 'a done task leaves its robot');
   await c.rename(robot, ' '); assert.deepEqual((await (await again()).asleep([])).map((r) => r.name), [null], 'without a name it still sleeps');
-  c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW), c.collect('s', NOW)], ['hi', null]);
+  c.send('s', 'hi', NOW); assert.deepEqual([c.collect('s', NOW)?.text, c.collect('s', NOW)], ['hi', null]);
   c.send('s', 'old', NOW); assert.equal(c.collect('s', NOW + 31_000), null);
 });
 
@@ -649,6 +649,32 @@ test('a task is given, started and handed to its session once; subagents show un
   assert.match(got.prompt, /task #7 of the web-shop board: Fix it/);
   assert.deepEqual([got.tasks[0].now, got.tasks[0].status], ['working', 'todo'], 'shown at once, before the board says it');
   assert.equal((await report()).prompt, null);
+});
+
+test('a prompt is sent again until its session confirms it, and only to a mod that can', async (t) => {
+  const task = (num) => ({ id: `t${num}`, num, project: 'web-shop', title: `T${num}`, status: 'todo', rank: num });
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [task(1), task(2)] }), 'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, statusUpdatedAt: 1, status: 'idle', hostSessionId: 'local_1' }) }, t);
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json'), version: '0.5.2', quit: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const report = async (more) => (await post('report', { session: 'app', waiting: [], ...more })).json(), got = async () => JSON.parse(await fs.readFile(path.join(dir, 'crew.json'), 'utf8')).started.local_1.got > 0;
+  const start = async (num) => { await report({ took: null }); await post('assign', { task: num, robot: 'local_1' }); assert.equal((await post('start', { task: num })).status, 204); };
+  await start(1);
+  const first = await report({ took: null }), second = await report({ took: null });
+  assert.match(first.prompt, /T1/); assert.ok(first.promptId);
+  assert.deepEqual([second.prompt, second.promptId, await got()], [first.prompt, first.promptId, false], 'the first answer may be lost');
+  assert.equal((await report({ took: 'another' })).promptId, first.promptId, 'another one confirms nothing');
+  assert.equal((await post('quit', { version: '0.6.0' })).status, 409, 'not before it arrived');
+  const after = await report({ took: first.promptId });
+  assert.deepEqual([after.prompt, after.promptId, await got()], [null, null, true]);
+  await start(2);
+  const next = await report({ took: first.promptId });
+  assert.match(next.prompt, /T2/); assert.notEqual(next.promptId, first.promptId);
+  await report({ took: next.promptId }); await start(1);
+  assert.match((await report()).prompt, /T1/); assert.equal((await report()).prompt, null, 'an older mod would run it twice'); assert.equal(await got(), true);
+  const c = new Crew({ file: path.join(dir, 'c.json'), board: path.join(dir, 'none.json') });
+  c.send('s', 'hi', NOW); const { id } = c.offer('s', NOW + 29_000);
+  assert.deepEqual([c.offer('s', NOW + 31_000), c.confirm('s', null), c.confirm('s', id), c.confirm('s', id), c.confirm('nobody', undefined)], [null, false, true, false, false], 'not after 30 seconds, but a late word still counts');
 });
 
 test('a session is outdated once a plugin it loaded changes', async (t) => {

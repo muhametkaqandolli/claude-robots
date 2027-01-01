@@ -145,11 +145,13 @@ export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | 
 /** `last`: the last number the board gave, from readBoard, so that a deleted task's number is never given again. */
 export const serialize = (tasks: readonly BoardTask[], last = 0) => JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks }, null, 2) + '\n'
 
-/** A lane in display order: Done newest first, the others by rank. */
+const weight = (v: BoardLevel | null) => LEVELS.indexOf(v ?? 'medium') // no label counts as medium
+
+/** A lane in display order: Done newest first, the others by priority, impact and then rank. The same as in server/lib/crew.mjs. */
 export function lane(tasks: readonly BoardTask[], status: BoardStatus): BoardTask[] {
   const list = tasks.filter(t => t.status === status)
   if (status === 'done') return list.sort((a, b) => (b.done_on ?? '').localeCompare(a.done_on ?? '') || b.rank - a.rank)
-  return list.sort((a, b) => a.rank - b.rank)
+  return list.sort((a, b) => weight(a.priority) - weight(b.priority) || weight(a.impact) - weight(b.impact) || a.rank - b.rank)
 }
 
 export function edgeRank(tasks: readonly BoardTask[], status: BoardStatus, where: 'top' | 'bottom'): number {

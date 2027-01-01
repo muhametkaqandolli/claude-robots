@@ -147,6 +147,12 @@ test('a session in a new project folder shows that project and files new tasks u
   expect(board().find(t => t.id === 'oven-bug')?.project).toBe('bakery')
   expect(await ui.find({ key: 't:hint-button' })).toBeDefined()
 
+  const taken = Math.max(...board().map(t => t.num))
+  await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Mistake' })
+  await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(taken + 1) })
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Right' }))).toContain(`#${taken + 2} `) // not the number of the deleted one
+  await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(taken + 2) })
+
   const num = board().find(t => t.id === 'oven-bug')?.num
   await $.tool.call({ tool: 'mcp__robots__task_update', id: String(num), status: 'done', note: 'The fuse was loose' })
   const asked = async (more: object) => JSON.stringify(await $.tool.call({ tool: 'mcp__robots__board', ...more } as any))

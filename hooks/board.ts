@@ -110,17 +110,23 @@ export function normalize(raw: unknown): BoardTask[] {
   })
 }
 
-export function parseBoard(text: string): BoardTask[] {
+/** The board's tasks and the last number it gave, which may be that of a task deleted since. */
+export function readBoard(text: string): { tasks: BoardTask[]; last: number } {
   const data: unknown = JSON.parse(text)
-  return numbered(normalize(Array.isArray(data) ? data : (data as { tasks?: unknown } | null)?.tasks))
+  const { tasks: raw, last: said } = Array.isArray(data) ? { tasks: data, last: 0 } : ((data ?? {}) as { tasks?: unknown; last?: unknown })
+  const last = Number.isSafeInteger(said) ? (said as number) : 0 // none in a board from before it was kept
+  const tasks = numbered(normalize(raw), last)
+  return { tasks, last: lastNum(tasks, last) }
 }
 
-const nextNum = (tasks: readonly BoardTask[]) => Math.max(0, ...tasks.map(t => t.num)) + 1
+export const parseBoard = (text: string) => readBoard(text).tasks
+
+const lastNum = (tasks: readonly BoardTask[], last: number) => Math.max(0, last, ...tasks.map(t => t.num))
 
 /** Gives a task with no number, or a number already taken, the next free one, in file order. */
-export function numbered(tasks: readonly BoardTask[]): BoardTask[] {
+export function numbered(tasks: readonly BoardTask[], last = 0): BoardTask[] {
   const seen = new Set<number>()
-  let free = nextNum(tasks)
+  let free = lastNum(tasks, last) + 1
   return tasks.map(t => {
     if (t.num && !seen.has(t.num)) {
       seen.add(t.num)
@@ -136,7 +142,8 @@ export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | 
   return m ? tasks.find(t => t.num === Number(m[1])) : tasks.find(t => t.id === key.trim())
 }
 
-export const serialize = (tasks: readonly BoardTask[]) => JSON.stringify({ version: 1, tasks }, null, 2) + '\n'
+/** `last`: the last number the board gave, from readBoard, so that a deleted task's number is never given again. */
+export const serialize = (tasks: readonly BoardTask[], last = 0) => JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks }, null, 2) + '\n'
 
 /** A lane in display order: Done newest first, the others by rank. */
 export function lane(tasks: readonly BoardTask[], status: BoardStatus): BoardTask[] {
@@ -173,13 +180,13 @@ export type TaskInput = { title: string; project?: string; note?: string; kind?:
 export type TaskPatch = Partial<Omit<BoardTask, 'id' | 'num' | 'rank' | 'created' | 'done_on'>>
 
 /** A title that is too long is cut, and stands in full at the top of the note. */
-export function addTask(tasks: readonly BoardTask[], input: TaskInput, today: string): { tasks: BoardTask[]; task: BoardTask } {
+export function addTask(tasks: readonly BoardTask[], input: TaskInput, today: string, last = 0): { tasks: BoardTask[]; task: BoardTask } {
   const status = input.status ?? 'todo'
   const full = oneLine(input.title), note = (input.note ?? '').trim(), isLong = isTooLong(full)
   const title = isLong ? `${[...full].slice(0, TITLE_MAX - 1).join('')}…` : full
   const task: BoardTask = {
     id: slug(title, new Set(tasks.map(t => t.id))),
-    num: nextNum(tasks),
+    num: lastNum(tasks, last) + 1,
     project: input.project ?? DEFAULT_PROJECT,
     title,
     note: isLong ? `${full}\n\n${note}`.trim() : note,

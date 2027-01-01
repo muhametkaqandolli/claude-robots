@@ -3,8 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardFilter, BoardKind, BoardStatus, BoardTask } from '../types'
 import {
-  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
-  diffEffects, findTask, fmtDay, homeProject, inProject, labels, lane, nextUp, parseBoard, parseQuick, pickProject,
+  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
+  diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject,
   projects, serialize, updateTask,
 } from './board'
 import type { TaskPatch } from './board'
@@ -347,7 +347,7 @@ export const register: Register = on => {
   }).catch(() => ({ deny: `Could not read the board file ${place?.board ?? ''}.` }))
 
   on('tool.call', { tool: 'mcp__robots__task_add' }, async ($, e) => {
-    const title = (str(e.title) ?? '').trim()
+    const title = oneLine(str(e.title) ?? '')
     if (!title) return { deny: 'A task needs a title.' }
     const project = asProject(e.project)
     if (str(e.project) !== undefined && !project) return { deny: 'A project is a folder name, such as web-shop.' }
@@ -378,8 +378,10 @@ export const register: Register = on => {
     if (asLevel(e.impact)) patch.impact = asLevel(e.impact)
     for (const key of ['title', 'note', 'ref'] as const) {
       const value = str(e[key])
-      if (value !== undefined) patch[key] = value.trim()
+      if (value !== undefined) patch[key] = key === 'title' ? oneLine(value) : value.trim()
     }
+    if (patch.title === '') return { deny: 'A task needs a title.' }
+    if (patch.title && isTooLong(patch.title)) return { deny: `A title has at most ${TITLE_MAX} characters. Put the rest in the note.` }
     const day = await today($)
     await mutate($, tasks => updateTask(tasks, task.id, patch, day))
     const moved = status && status !== task.status ? ` moved to ${STATUS_NAME[status]}` : ' updated'

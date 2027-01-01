@@ -7,6 +7,13 @@ const LEVELS = ['high', 'medium', 'low'];
 const level = (v) => (LEVELS.includes(v) ? v : null);
 const weight = (v) => (level(v) ? LEVELS.indexOf(v) : 1); // no label counts as medium
 
+const TITLE_MAX = 200;
+/** A title as one line of limited length, without characters nobody sees: it goes into prompts, where a line of its own would read like your instruction. The same characters as in hooks/board.ts. */
+export function titleOf(text) {
+  const line = [...text.replace(/[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u{e0000}-\u{e007f}]+/gu, ' ').trim()];
+  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1).join('')}…` : line.join('');
+}
+
 const KEEP_MS = 3 * 24 * 3600e3; // a sleeping robot without a name or a to-do stays so long
 const SEEN_MS = 10 * 60_000; // how exactly it is kept when a session last ran
 
@@ -79,7 +86,7 @@ export class Crew {
       if (mtimeMs !== this.#boardAt) {
         const all = JSON.parse(await fs.readFile(this.#board, 'utf8')).tasks.filter((t) => Number.isInteger(t?.num) && typeof t.title === 'string');
         this.#open = all.filter((t) => OPEN.includes(t.status)).sort((a, b) => OPEN.indexOf(a.status) - OPEN.indexOf(b.status) || weight(a.priority) - weight(b.priority) || weight(a.impact) - weight(b.impact) || a.rank - b.rank)
-          .map(({ num, project, title, status, priority, impact }) => ({ num, project: project || 'general', title, status, priority: level(priority), impact: level(impact) }));
+          .map(({ num, project, title, status, priority, impact }) => ({ num, project: project || 'general', title: titleOf(title), status, priority: level(priority), impact: level(impact) }));
         this.#boardAt = mtimeMs;
         const done = [...this.#tasks.keys()].filter((n) => !this.#open.some((t) => t.num === n));
         if (done.length) { done.forEach((n) => { this.#tasks.delete(n); this.#seen.delete(n); }); await this.#save(); }

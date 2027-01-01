@@ -57,7 +57,7 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 
 ## Names, to-dos and small robots
 
-Names and to-dos are edited in the Robots pane; the website only shows them. Both are kept in `~/.claude/robots/crew.json`.
+Names and to-dos are edited in the Robots pane; the website only shows them. Both are kept in `~/.claude/robots/crew.json`. If that file is ever damaged, the server starts with an empty one and keeps the old one beside it as `crew.damaged-….json`.
 
 - **Asleep:** the Claude app ends quiet sessions when memory is short. Their robots stay, asleep, and a click opens the session again. A sleeping robot goes when its session is archived or deleted (the mod asks the app every 5 minutes), or after 3 days if it has no name and no to-do. A session in a terminal can't be opened again, so its robot goes when it ends. (`asleep` in `server/lib/crew.mjs`.)
 - **Names:** a named robot stays however long its session sleeps.

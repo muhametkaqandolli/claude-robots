@@ -40,7 +40,16 @@ export function projectName(v) {
 const KEEP_MS = 3 * 24 * 3600e3; // a sleeping robot without a name or a to-do stays so long
 const SEEN_MS = 10 * 60_000; // how exactly it is kept when a session last ran
 
+const isMap = (v, holds) => v === undefined || (!!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => !holds || (x !== null && typeof x === holds)));
+/** What crew.json holds. Throws when it isn't ours to use: cut off, or not what this server writes. */
+function readCrew(text) {
+  const d = JSON.parse(text);
+  if (!d || !isMap(d) || !['robots', 'queues', 'started'].every((k) => isMap(d[k], 'object')) || !isMap(d.tasks, 'string') || !isMap(d.seen, 'number')) throw new Error('It holds something else.');
+  return d;
+}
+
 export class Crew {
+  #isDamaged = false; // crew.json couldn't be used and is still there
   #file; #board; #robots = new Map(); #tasks = new Map(); #inbox = new Map(); #started = new Map(); #seen = new Map(); #saving = Promise.resolve(); #boardAt = -1; #open = [];
 
   /** Robot key to its running queue (lib/queue.mjs). Call save() after a change. */
@@ -50,18 +59,32 @@ export class Crew {
 
   async load() {
     try {
-      const d = JSON.parse(await fs.readFile(this.#file, 'utf8'));
+      const d = readCrew(await fs.readFile(this.#file, 'utf8'));
       this.#robots = new Map(Object.entries(d.robots || {}));
       this.#tasks = new Map(Object.entries(d.tasks || {}).map(([n, key]) => [Number(n), key]));
       this.queues = new Map(Object.entries(d.queues || {}));
       this.#started = new Map(Object.entries(d.started || {}));
       this.#seen = new Map(Object.entries(d.seen || {}).map(([n, t]) => [Number(n), t]));
-    } catch (e) { if (e.code !== 'ENOENT') console.error('Reading the names failed:', e.message); }
+    } catch (e) {
+      if (e.code === 'ENOENT') return;
+      console.error('Reading the names failed:', e.message);
+      this.#isDamaged = true;
+      await this.#putAside().catch((err) => console.error('Keeping the damaged file failed:', err.message)); // tried again before the first save
+    }
+  }
+
+  /** Keeps a damaged crew.json under another name, so that no save replaces what it held. */
+  async #putAside() {
+    if (!this.#isDamaged) return;
+    const { dir, name, ext } = path.parse(this.#file), to = path.join(dir, `${name}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 4)}${ext}`);
+    await fs.rename(this.#file, to).catch((e) => { if (e.code !== 'ENOENT') throw e; }); // gone meanwhile
+    this.#isDamaged = false;
+    console.error('The damaged file is kept as', to);
   }
 
   #save() {
     const text = JSON.stringify({ robots: Object.fromEntries(this.#robots), tasks: Object.fromEntries(this.#tasks), queues: Object.fromEntries(this.queues), started: Object.fromEntries(this.#started), seen: Object.fromEntries(this.#seen) }, null, 1);
-    this.#saving = this.#saving.then(async () => { await fs.mkdir(path.dirname(this.#file), { recursive: true }); await fs.writeFile(`${this.#file}.tmp`, text); await fs.rename(`${this.#file}.tmp`, this.#file); }).catch((e) => console.error('Saving the names failed:', e.message));
+    this.#saving = this.#saving.then(async () => { await this.#putAside(); await fs.mkdir(path.dirname(this.#file), { recursive: true }); await fs.writeFile(`${this.#file}.tmp`, text); await fs.rename(`${this.#file}.tmp`, this.#file); }).catch((e) => console.error('Saving the names failed:', e.message));
     return this.#saving;
   }
 

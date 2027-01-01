@@ -425,14 +425,19 @@ test('a robot with several to-dos runs them as a queue', async ($, on) => {
   expect(sent.decided).toEqual([['queue', { robot: 'local_other', action: 'run' }]])
   expect(await ui.find({ key: 'run:local_zz' })).toBeUndefined()
   await ui.press({ key: 'less:local_other' })
-  queue = { current: 1, left: 2, done: 0, note: 'Which colour?' }
+  queue = { current: 1, left: 2, done: 0, held: null, note: 'Which colour?' }
   await clock.advance(6000)
   expect(await ui.find({ type: 'Text', text: 'Queue: #1 running, 2 to go, 0 done' })).toBeDefined() // a queue keeps its robot in full
   expect(await ui.find({ type: 'Text', text: 'Which colour?' })).toBeDefined()
   expect(await ui.find({ key: 'go:1' })).toBeUndefined()
+  expect(await ui.find({ key: 'anyway:local_other' })).toBeUndefined() // no limit holds it
   await ui.press({ key: 'skip:local_other' })
+  queue = { current: null, left: 2, done: 1, held: '2026-12-29T00:30:00Z', note: 'Your weekly limit is 96% used. Goes on after it resets' }
+  await clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /Goes on after it resets \(.*\d\d:\d\d\)/ })).toBeDefined()
+  await ui.press({ key: 'anyway:local_other' })
   await ui.press({ key: 'stop:local_other' })
-  expect(sent.decided.slice(1).map(d => d[1].action)).toEqual(['skip', 'stop'])
+  expect(sent.decided.slice(1).map(d => d[1].action)).toEqual(['skip', 'anyway', 'stop'])
   await ui.unmount()
 })
 

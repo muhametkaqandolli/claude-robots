@@ -276,7 +276,7 @@ async function openDashboard($: EngineInterface) {
 }
 
 /** Tells the server what you decided, then draws the answer. */
-async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'new' | 'queue' | 'project' | 'review', body: { angle?: string; action?: 'run' | 'skip' | 'stop'; folder?: string; robot?: string | null; name?: string; task?: number }) {
+async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'new' | 'queue' | 'project' | 'review', body: { angle?: string; action?: 'run' | 'skip' | 'anyway' | 'stop'; folder?: string; robot?: string | null; name?: string; task?: number }) {
   try {
     const { ok, status, text } = await post($, what, body)
     if (!ok) $.ui.toast(status === 404 || status === 405 ? 'The dashboard server is an older version. Restart it.' : text)
@@ -577,9 +577,10 @@ export const register: Register = on => {
               {s.queue && (
                 <Box flexDirection="column">
                   <Text wrap="wrap">Queue: {s.queue.current ? `#${s.queue.current} running, ` : ''}{s.queue.left} to go, {s.queue.done} done</Text>
-                  {s.queue.note && <Text color="warning" wrap="wrap">{s.queue.note}</Text>}
+                  {s.queue.note && <Text color="warning" wrap="wrap">{s.queue.note}{s.queue.held && !s.asleep ? ` (${clock(Date.parse(s.queue.held), now)})` : ''}</Text>}
                   <Box gap={1}>
                     {s.queue.current && s.state !== 'working' && <Button key={`skip:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'skip' })}>Next task</Button>}
+                    {s.queue.held && !s.asleep && <Button key={`anyway:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'anyway' })}>Run anyway</Button>}
                     <Button key={`stop:${s.key}`} onPress={() => void decide($, 'queue', { robot: s.key, action: 'stop' })}>Stop the queue</Button>
                   </Box>
                 </Box>

@@ -35,3 +35,9 @@ jobs:
         run: claude plugin test .
       - name: Plugin check
         run: claude plugin validate .
+      - name: The types of that Claude Code
+        run: node tools/types.mjs "$(npm root --global)/@anthropic-ai/claude-code/bin/claude.exe"
+      - name: Type check
+        env:
+          VERSION: 5.9.3
+        run: npx --yes --package "typescript@$env:VERSION" tsc --project .

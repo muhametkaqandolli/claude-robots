@@ -118,7 +118,8 @@ A robot shows the pull request its session worked on last, and what it waits for
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
 - **Updates:** a session with a newer mod ends an older server and starts its own, by the version in `.claude-plugin/plugin.json`. An older mod leaves a newer server alone, so sessions on different versions don't take turns. Not while a task is on its way to a session, nor for a server you started yourself.
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it, or raise the version.
-- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three for every pull request (`.github/workflows/tests.yml`).
+- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three for every pull request (`.github/workflows/tests.yml`), and a type check of the mod.
+- Type check: `node tools/types.mjs <path of claude.exe>` once per Claude Code version, then `npx --package typescript tsc --project .` (GitHub's TypeScript version is in the workflow).
 
 ## License
 

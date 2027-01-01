@@ -164,8 +164,8 @@ test('the settings keep the panes closed at the start and the background away', 
   sent.settings = '{"open":false}'
   await start($)
   sent.panes.length = 0
-  await $.command.run({ command: 'robots' })
-  await $.command.run({ command: 'board' })
+  await $.command.run({ command: 'robots' } as any)
+  await $.command.run({ command: 'board' } as any)
   expect(sent.panes).toEqual(['robots', 'tasks']) // typed, they open all the same
 })
 

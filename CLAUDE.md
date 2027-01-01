@@ -11,4 +11,4 @@ What it does and where things are: [README.md](README.md). Rules for changing it
 - Pane and server belong together: change both, then `/reload-plugins` in each session (the owner types it; a mod can't) and restart the server on port 4600, only if its command line ends in `server.mjs --idle-exit 10`.
 - A change to the mod or the server raises the version in `.claude-plugin/plugin.json`: by it a newer mod replaces an older server that still runs.
 - Desktop drawing: the app ignores `position="relative"`. A Box is drawn (and clicked) above an absolute one only if it holds an absolute Box itself, so a layer behind needs an empty absolute child in the content after it. The mod tests don't notice: they press by key, not by place.
-- Check with `npm test`, `claude plugin test .`, `claude plugin validate .`, then try it in a throwaway session with `--plugin-dir`, a copy on another port and a test board, never the live one.
+- Check with `npm test`, `claude plugin test .`, `claude plugin validate .` and the type check (README), then try it in a throwaway session with `--plugin-dir`, a copy on another port and a test board, never the live one.

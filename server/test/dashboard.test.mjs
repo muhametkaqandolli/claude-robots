@@ -376,6 +376,7 @@ test('a real old server makes room for a newer one, and that one stays when an o
     const ended = new Promise((r) => child.on('exit', r)); t.after(async () => { child.kill(); await ended; });
     const said = await new Promise((r) => child.stdout.once('data', (d) => r(String(d))));
     assert.match(said, /^Claude dashboard: /, 'it has the port');
+    await new Promise((r) => setTimeout(r, 50)); // it refuses calls from before it had the port, and two processes can read the clock some ms apart
     return { ended };
   };
   const post = (what, body) => fetch(`http://127.0.0.1:${port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });

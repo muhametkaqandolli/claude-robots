@@ -112,8 +112,9 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
         const said = json();
         if (!reports.take(said)) return send(400, 'text/plain', 'Not a report.');
         if (Date.now() - today.at > 10_000) today = { at: Date.now(), output: stats(logs, { days: 1 }).totals.today.output };
-        const prompt = crew.collect(said.session), key = prompt && (await running()).find((s) => s.id === said.session)?.key;
-        if (prompt) { answering++; res.on('close', () => { answering--; }); }
+        const prompt = crew.collect(said.session);
+        if (prompt) { answering++; res.on('close', () => { answering--; }); } // at once: from here on only this answer holds it
+        const key = prompt && (await running()).find((s) => s.id === said.session)?.key;
         if (key) await crew.took(key); // before the answer is made, which shows it
         return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt, outdated: isNewer(said.version, version) }));
       }

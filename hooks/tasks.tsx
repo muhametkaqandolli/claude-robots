@@ -385,7 +385,7 @@ export async function start($: EngineInterface) {
     $.ui.toast(`robots: could not read the task board: ${String(err)}`)
   }
   $.clock.every(2500, () => void poll($))
-  void $.ui.open({ id: PANE, title: 'Tasks' })
+  if (place?.open !== false) void $.ui.open({ id: PANE, title: 'Tasks' })
 }
 
 export const register: Register = on => {

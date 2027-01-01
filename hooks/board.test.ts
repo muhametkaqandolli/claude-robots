@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, oneLine, parseBoard, parseQuick, pickProject, projects, resolvePath, serialize, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -54,6 +54,12 @@ test('typed prefixes set the kind', () => {
   expect(parseQuick('ask: Which blue?')).toEqual({ title: 'Which blue?', kind: 'question' })
   expect(parseQuick('setup: calendar notifications')).toEqual({ title: 'Calendar notifications', kind: 'setup' })
   expect(parseQuick('Recipes')).toEqual({ title: 'Recipes', kind: 'feature' })
+})
+
+test('a path is read from where it stands', () => {
+  expect(resolvePath('C:\\projects\\web-shop-wt', '../web-shop/.git/worktrees/wt\n')).toBe('C:/projects/web-shop/.git/worktrees/wt')
+  expect(resolvePath('C:/projects', 'D:\\x\\.\\y\\')).toBe('D:/x/y')
+  expect(resolvePath('/home/me', '/srv//a/../b')).toBe('/srv/b')
 })
 
 test('the progress bar fills to the eighth of a cell', () => {

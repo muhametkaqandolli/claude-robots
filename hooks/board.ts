@@ -39,6 +39,16 @@ export function homeProject(root: string, projectsDir: string): string | undefin
   return at.toLowerCase().startsWith(dir.toLowerCase()) ? asProject(at.slice(dir.length).split('/')[0]) : undefined
 }
 
+/** `path` seen from the folder `from`, with forward slashes and without "..". */
+export function resolvePath(from: string, path: string): string {
+  const to = path.trim().replace(/\\/g, '/'), out: string[] = []
+  for (const part of (/^([a-z]:)?\//i.test(to) ? to : `${from.replace(/\\/g, '/')}/${to}`).split('/')) {
+    if (part === '..') out.pop()
+    else if (part !== '.' && (part || !out.length)) out.push(part)
+  }
+  return out.join('/')
+}
+
 /** The projects on the board, by name, with the session's own even before its first task. */
 export const projects = (tasks: readonly BoardTask[], home?: string | null) =>
   [...new Set([...tasks.map(t => t.project), ...(home ? [home] : [])])].sort()

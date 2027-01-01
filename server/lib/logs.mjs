@@ -29,8 +29,21 @@ export function projectOf(cwd, projectsDir) {
 /** The project whose own folder a session works in, a worktree inside it included, or `mods`; null anywhere else, also where the folder has a project's name. */
 export function homeOf(cwd, projectsDir, modsDir) {
   const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, ''), at = clean(cwd || ''), within = (dir) => `${at}/`.toLowerCase().startsWith(`${clean(dir)}/`.toLowerCase());
-  if (within(modsDir)) return 'mods';
+  if (modsDir && within(modsDir)) return 'mods';
   return (within(projectsDir) && at.slice(clean(projectsDir).length + 1).split('/')[0]) || null;
+}
+
+/** The repo in the projects folder that the folder beside it is a git worktree of; null for any other folder. Git keeps the
+ *  link at both ends, and both have to agree: a copied folder still names the repo. The same as `repoBeside` in hooks/tasks.tsx. */
+export async function repoBeside(cwd, projectsDir) {
+  const name = homeOf(cwd, projectsDir), slashes = (p) => p.replace(/\\/g, '/');
+  if (!name) return null;
+  try {
+    const file = path.resolve(projectsDir, name, '.git');
+    const git = path.resolve(path.dirname(file), /^gitdir: (.+)$/m.exec(await fs.readFile(file, 'utf8'))[1].trim());
+    const back = path.resolve(git, (await fs.readFile(path.join(git, 'gitdir'), 'utf8')).trim());
+    return back.toLowerCase() === file.toLowerCase() ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(projectsDir, git)))?.[1] ?? null : null;
+  } catch { return null; } // a repo of its own, whose .git is a folder, or no repo
 }
 
 /** What a tool call is doing, in a few safe words: never the command itself, which could hold a secret. */

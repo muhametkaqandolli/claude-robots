@@ -12,7 +12,7 @@ import { Alerts } from '../lib/alerts.mjs';
 import { runsOutAt } from '../lib/forecast.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
-import { homeProject, lane, parseBoard } from '../../hooks/board.ts';
+import { homeProject, lane, parseBoard, resolvePath } from '../../hooks/board.ts';
 import { startCommand } from '../../hooks/system.ts';
 import { Crew, fits, goOnPrompt, nowOf, taskPrompt, titleOf } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
@@ -389,6 +389,12 @@ test('a real old server makes room for a newer one, and that one stays when an o
   assert.equal((await post('quit', { version: '0.2.0' })).status, 204); assert.equal(await old.ended, 0);
   await start('0.2.0');
   assert.deepEqual([await outdated('0.2.0'), await outdated('0.1.0'), (await post('quit', { version: '0.1.0' })).status], [false, false, 409]);
+});
+
+test('the paths of a Mac', () => {
+  const all = '/Users/me/projects', mods = '/Users/me/.claude/mods';
+  for (const [cwd, home, project] of [[`${all}/web-shop/src`, 'web-shop', 'web-shop'], [all, undefined, 'general'], ['/Users/me/projects-old/web-shop', undefined, 'web-shop'], [`${mods}/x`, 'mods', 'mods'], ['/private/tmp/x', undefined, 'scratch']]) assert.deepEqual([homeProject(cwd, all), homeOf(cwd, all, mods) ?? undefined, projectOf(cwd, all)], [home, home, project], cwd);
+  assert.deepEqual([resolvePath(`${all}/fix`, '../web-shop/.git'), resolvePath(`${all}/fix`, '/Users/me/x')], [`${all}/web-shop/.git`, '/Users/me/x']);
 });
 
 test('links, sounds and folders on each system', async () => {

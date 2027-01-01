@@ -1,4 +1,5 @@
 // What you decide about the robots: their names, the board tasks you gave them and their queues. Kept in crew.json.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -157,23 +158,32 @@ export class Crew {
   }
 
   /** Leaves a prompt for a session; its own mod fetches it with the next report. */
-  send(id, text, now = Date.now()) { this.#inbox.set(id, { text, t: now }); }
+  send(id, text, now = Date.now()) { this.#inbox.set(id, { id: randomUUID(), text, t: now }); }
 
   /** Whether a prompt is on its way to a session. It is kept nowhere else, so a server that stops now loses it. */
   isHanding(now = Date.now()) { return [...this.#inbox.values()].some((p) => now - p.t <= FETCH_MS); }
 
-  /** The prompt left for this session, handed out once and only while it is fresh. */
-  collect(id, now = Date.now()) {
+  /** The prompt left for this session, { id, text }, while it is fresh. An answer can get lost, so it is offered until its mod confirms it. */
+  offer(id, now = Date.now()) {
     const m = this.#inbox.get(id);
+    return m && now - m.t < FETCH_MS ? { id: m.id, text: m.text } : null;
+  }
+
+  /** Its mod took the prompt with this id, also when it says so late. False when that one isn't left here (any more). */
+  confirm(id, took) { return this.#inbox.get(id)?.id === took && this.#inbox.delete(id); }
+
+  /** The same prompt for a mod before 0.5.2, which confirms nothing and would run it twice: handed out once. */
+  collect(id, now = Date.now()) {
+    const m = this.offer(id, now);
     this.#inbox.delete(id);
-    return m && now - m.t < 30_000 ? m.text : null;
+    return m;
   }
 }
 
 /** A task belongs to the sessions that run in its project's own folder: that folder decides the CLAUDE.md and the code. */
 export const fits = (task, session) => task.project.toLowerCase() === session.home?.toLowerCase();
 
-const FETCH_MS = 30_000; // a prompt nobody fetched by then is lost (collect), and Start comes back
+const FETCH_MS = 30_000; // a prompt nobody fetched by then is lost (offer), and Start comes back
 const BEGIN_MS = 10_000; // from the prompt to the first sign of work
 
 /** The task a robot is on, { num, at, got, said }, or null. `robotTasks`: all open tasks of that robot. */

@@ -30,6 +30,7 @@ const givingAtom = atom({ plugin: 'robots', key: 'giving' } as const, null)
 const showAllAtom = atom({ plugin: 'robots', key: 'showAll' } as const, false)
 const startingAtom = atom({ plugin: 'robots', key: 'starting' } as const, null)
 const openAtom = atom({ plugin: 'robots', key: 'open' } as const, [])
+const tookAtom = atom({ plugin: 'robots', key: 'took' } as const, null)
 const loadedAtom = atom({ plugin: 'robots', key: 'loadedAt' } as const, null)
 const ELSEWHERE = 'elsewhere' // the pick that leaves the folder to the app's own picker
 const openingAtom = atom({ plugin: 'robots', key: 'opening' } as const, false)
@@ -192,12 +193,12 @@ async function report($: EngineInterface) {
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
-    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version }, { timeoutMs: 5000 })
+    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version, took: await read($, tookAtom) }, { timeoutMs: 5000 })
     if (!ok) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
     }
-    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null; outdated?: boolean }
+    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null; promptId?: string | null; outdated?: boolean }
     const view: RobotView = {
       sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch })), // not the rest, such as times, which would draw the pane anew each time
       tasks: got.tasks,
@@ -211,7 +212,14 @@ async function report($: EngineInterface) {
     // What happened before this session listened is no news, and what happens here you see here.
     if (lastAlert !== null) for (const a of alerts) if (a.id > lastAlert && a.session !== session) $.ui.toast(a.text, { timeoutMs: a.kind === 'done' ? 6000 : 12_000 })
     lastAlert = alerts.reduce((max, a) => Math.max(max, a.id), lastAlert ?? 0)
-    if (got.prompt) void $.prompt.submit({ text: got.prompt }) // a task you started on this robot
+    if (got.prompt && (!got.promptId || got.promptId !== (await read($, tookAtom)))) { // a task you started on this robot; it comes again until the server knows that it arrived
+      const id = got.promptId
+      if (id) {
+        await update($, tookAtom, () => id) // first, so that it never runs twice
+        again = true // and tell the server at once
+      }
+      void $.prompt.submit({ text: got.prompt })
+    }
     const before = await read($, viewAtom)
     if (JSON.stringify(before) !== JSON.stringify(view)) await update($, viewAtom, () => view) // else nothing is redrawn
     if ((await read($, problemAtom)) !== null) await update($, problemAtom, () => null)

@@ -84,6 +84,8 @@ declare module 'claude-code' {
       open: string[]
       /** When this session last loaded its plugins. */
       loadedAt: number | null
+      /** The id of the last prompt from the server that was submitted here. It stays over a reload, so that none runs twice. */
+      took: string | null
       /** Whether the folders for a new session show. */
       opening: boolean
       /** The robot whose review is being chosen. */

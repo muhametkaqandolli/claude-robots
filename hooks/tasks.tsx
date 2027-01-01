@@ -46,6 +46,7 @@ const EMPTY: Record<BoardStatus, string> = {
 }
 const SPARK = ['✦', '✧', '✶', '✷', '✸', '★', '✸', '✷']
 
+/** Claude Code skips this text where an organization manages it (managed settings, a Team or Enterprise login), so the descriptions in TOOLS say every rule too. */
 const rules = (home: string | null) => ({
   id: 'robots:board',
   scope: 'session',
@@ -78,7 +79,7 @@ const TOOLS = [
   },
   {
     name: 'task_add',
-    description: 'Adds a task to the board, by default to To do, in the project of the folder the session started in. Use it for every new feature, fix, question or setup step the user asks for or that gets put off.',
+    description: 'Adds a task to the board, by default to To do, in the project of the folder the session started in. Use it, in the same turn as the work, for each new feature, fix, question or setup step the user asks for or that gets put off, with its priority and impact: for every project that already has tasks on the board and any the user asks to track.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,7 +98,7 @@ const TOOLS = [
   },
   {
     name: 'task_update',
-    description: 'Moves or edits a task on the board: status doing when work starts, done with ref = the commit hash once pushed and CI is green, waiting when blocked on someone.',
+    description: 'Moves or edits a task on the board. Keep the board current in the same turn as the work: status doing when you start a task, done with ref = the commit hash once it is pushed and CI is green, or committed where there is no remote, waiting when it is blocked on someone else.',
     inputSchema: {
       type: 'object',
       properties: {

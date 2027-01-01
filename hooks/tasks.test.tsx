@@ -431,6 +431,26 @@ test('a board file the mod does not understand is left alone, and the pane says 
   await ui.unmount()
 })
 
+test('the tools say the board rules too, for where Claude Code skips the system prompt text', async ($, on) => {
+  mock.clock(on)
+  shared(on, START)
+  const said: Record<string, string> = {}
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'board' } }))
+  on('tool.register', (_: any, e: any) => {
+    said[e.name] = e.description
+    return { value: { tool: `mcp__robots__${e.name}` } }
+  })
+  on('session.root', () => ({ value: 'C:\\Users\\me' }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: 'C:\\Users\\me', surface: 'desktop', isInteractive: true })
+  for (const [tool, rules] of Object.entries({
+    board: ['before suggesting what to work on next'],
+    task_add: ['same turn as the work', 'gets put off', 'priority and impact', 'already has tasks', 'asks to track', 'folder the session started in'],
+    task_update: ['same turn as the work', 'doing when you start', 'commit hash', 'CI is green', 'no remote', 'waiting when it is blocked'],
+  })) for (const rule of rules) expect(said[tool]).toContain(rule)
+})
+
 test('what another session changed shows in the pane, also after Claude read the board here', async ($, on) => {
   const clock = mock.clock(on)
   const file = shared(on, START)

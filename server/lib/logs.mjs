@@ -99,6 +99,16 @@ function ownerOf(name) {
   return { sub: at > 0, session: at > 0 ? parts[at - 1] : path.basename(name, '.jsonl') };
 }
 
+const isDenied = (e) => e.code === 'EPERM' || e.code === 'EACCES';
+
+/** Every file and folder in a folder. One inside it that may not be read is skipped, where Node would list nothing at all. */
+async function listAll(dir) {
+  try { return await fs.readdir(dir, { recursive: true }); } catch (e) { if (!isDenied(e)) throw e; }
+  const out = [];
+  for (const name of await fs.readdir(dir)) out.push(name, ...(await listAll(path.join(dir, name)).catch(() => [])).map((f) => path.join(name, f))); // a file holds none
+  return out;
+}
+
 export class Logs {
   #names = []; #listedAt = -Infinity;
 
@@ -123,9 +133,9 @@ export class Logs {
   }
 
   async #scan(now, first) {
-    const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY') throw e; return null; };
+    const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY' && !isDenied(e)) throw e; return null; }; // tried again at the next scan
     if (now - this.#listedAt >= LIST_MS) {
-      this.#names = (await fs.readdir(this.root, { recursive: true }).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      this.#names = (await listAll(this.root).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
       this.#listedAt = now;
     }
     const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));

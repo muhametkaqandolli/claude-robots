@@ -140,6 +140,22 @@ test('known logs are read every round, new ones are looked for every 10 seconds,
   assert.equal(today(), 307, 'the new one is found');
 });
 
+test('a log or a folder of logs this account may not read is skipped, the rest is read, and it counts once it may', async (t) => {
+  const line = (id) => answer(id, NOW) + '\n';
+  const { dir } = await setup({ 'projects/a/good.jsonl': line('m1'), 'projects/a/shut.jsonl': line('m2'), 'projects/b/shut/x.jsonl': line('m3'), 'projects/b/y.jsonl': line('m4'), 'projects/c/z.jsonl': line('m5') }, t);
+  const logs = new Logs({ root: path.join(dir, 'projects'), projectsDir: 'C:/projects' });
+  const shut = ['projects/a/shut.jsonl', 'projects/b/shut'].map((f) => path.join(dir, f)), isWindows = process.platform === 'win32';
+  const open = async () => { for (const f of shut) isWindows ? execFileSync('icacls', [f, '/remove:d', '*S-1-1-0']) : await fs.chmod(f, 0o700); };
+  for (const f of shut) isWindows ? execFileSync('icacls', [f, '/deny', '*S-1-1-0:(RD)']) : await fs.chmod(f, 0); // everyone
+  try {
+    await assert.rejects(fs.readFile(shut[0]), /EPERM|EACCES/); await assert.rejects(fs.readdir(shut[1]), /EPERM|EACCES/);
+    await logs.scan(NOW);
+    assert.deepEqual([[...logs.messages.keys()].sort(), logs.ready], [['m1', 'm4', 'm5'], true]);
+  } finally { await open(); }
+  await logs.scan(NOW + 10_000);
+  assert.deepEqual([...logs.messages.keys()].sort(), ['m1', 'm2', 'm3', 'm4', 'm5']);
+});
+
 test('no logs at all gives an empty page, not an error', async (t) => {
   const { logs } = await setup({}, t);
   const s = stats(logs, { days: 0, now: NOW });

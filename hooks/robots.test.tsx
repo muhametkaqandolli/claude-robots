@@ -66,7 +66,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   const { advance } = mock.clock(on)
   const clock = { advance: async (ms: number) => { await advance(ms); await settled() } }
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', (_: any, e: any) => ({ value: !e.path.endsWith('.done.json') }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, pane: 'shown' as 'shown' | 'behind' | 'waits' | 'closed', promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))

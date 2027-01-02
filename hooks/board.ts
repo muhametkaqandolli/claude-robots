@@ -112,13 +112,13 @@ export function normalize(raw: unknown): BoardTask[] {
 }
 
 /** The board's tasks and the last number it gave, which may be that of a task deleted since. Throws on a file it does not understand. */
-export function readBoard(text: string): { tasks: BoardTask[]; last: number; deleted: BoardDeleted[] } {
+export function readBoard(text: string): { tasks: BoardTask[]; last: number; deleted: BoardDeleted[]; gone: number[] } {
   const data: unknown = JSON.parse(text)
-  const { version = 1, tasks: raw, last: said, deleted } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown; deleted?: unknown }
+  const { version = 1, tasks: raw, last: said, deleted, gone } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown; deleted?: unknown; gone?: unknown }
   if (version !== 1) throw new Error('It is in a format this version does not know.')
   const last = Number.isSafeInteger(said) ? (said as number) : 0 // none in a board from before it was kept
   const tasks = numbered(normalize(raw), last)
-  return { tasks, last: lastNum(tasks, last), deleted: asDeleted(deleted) }
+  return { tasks, last: lastNum(tasks, last), deleted: asDeleted(deleted), gone: (Array.isArray(gone) ? gone : []).filter(n => Number.isSafeInteger(n)) }
 }
 
 /** Unlike a task on the board, a deleted one that makes no sense is left out. */
@@ -154,9 +154,29 @@ export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | 
   return m ? tasks.find(t => t.num === Number(m[1])) : tasks.find(t => t.id === key.trim())
 }
 
-/** `last`: the last number the board gave, from readBoard, so that a deleted task's number is never given again. */
-export const serialize = (tasks: readonly BoardTask[], last = 0, deleted: readonly BoardDeleted[] = []) =>
-  JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks, ...(deleted.length ? { deleted } : {}) }, null, 2) + '\n'
+/** `last`: the last number the board gave, from readBoard, so that a deleted task's number is never given again. `gone`: the numbers of deleted tasks, for withOld. */
+export const serialize = (tasks: readonly BoardTask[], last = 0, deleted: readonly BoardDeleted[] = [], gone: readonly number[] = []) =>
+  JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks, ...(deleted.length ? { deleted } : {}), ...(gone.length ? { gone } : {}) }, null, 2) + '\n'
+
+/** A task done longer ago stands in a file of its own, so that the board's, which every change writes whole, stays small. */
+const OLD_DAYS = 30
+export const isOld = (t: BoardTask, now: number) => t.status === 'done' && !!t.done_on && t.done_on < dayOf(now - OLD_DAYS * 24 * 3600_000)
+
+/** The file for those, beside the board's. */
+export const oldFile = (board: string) => `${board.replace(/\.json$/i, '')}.done.json`
+
+/** What that file held before its last change: a write that breaks off can leave it cut short, and its tasks stand nowhere else. */
+export const oldBackup = (board: string) => oldFile(board).replace(/\.json$/, '.bak.json')
+
+/** Both files as one board. Nothing ever leaves the file of old tasks, so the board's own says what counts: its tasks, and which are `gone`. */
+export function withOld(tasks: readonly BoardTask[], old: readonly BoardTask[], gone: readonly number[]): BoardTask[] {
+  const nums = new Set([...gone, ...tasks.map(t => t.num)]), ids = new Set(tasks.map(t => t.id))
+  return [...tasks, ...old.filter(t => !nums.has(t.num)).map(t => {
+    const id = ids.has(t.id) ? slug(t.title, ids) : t.id // a session on a version before 0.5.14 doesn't see it is taken
+    ids.add(id)
+    return id === t.id ? t : { ...t, id }
+  })]
+}
 
 /** How long, and how many, deleted tasks are kept for Undo. */
 const UNDO_MS = 24 * 3600_000

@@ -1,5 +1,5 @@
 // Reads Claude Code's own logs (~/.claude/projects/**/*.jsonl). Read-only: it never writes there.
-// Every file is read once, then only what was added since.
+// Every file is read once, then only what was added since. What it came to is remembered in a file of our own for the next start.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectName } from './crew.mjs';
@@ -7,6 +7,7 @@ import { prLink } from './prs.mjs';
 import { Steps } from './steps.mjs';
 
 const CHUNK = 8 * 1024 * 1024;
+const REMEMBER_BYTES = 64 * 1024 * 1024; // less is read again as fast as it is remembered
 const LIST_MS = 10_000; // listing every folder costs ten times as much as asking the known logs for their size
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
@@ -110,14 +111,16 @@ async function listAll(dir) {
 }
 
 export class Logs {
-  #names = []; #listedAt = -Infinity;
+  #names = []; #listedAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
 
-  /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next. */
-  constructor({ root, projectsDir, sliceMs = 1000 }) {
+  /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next.
+   *  `memory`: the file that remembers what was read, as `version` of this reader understood it; none without it. */
+  constructor({ root, projectsDir, sliceMs = 1000, memory = null, version = null, rememberBytes = REMEMBER_BYTES }) {
+    this.#memory = memory; this.#version = version; this.#rememberBytes = rememberBytes;
     this.sliceMs = sliceMs;
     this.root = root;
     this.projectsDir = projectsDir;
-    this.files = new Map(); // path -> { offset, session, sub, mtime, live }
+    this.files = new Map(); // path -> { offset, size, session, sub, mtime, live, isRecalled }; `live` is empty while it is only remembered
     this.messages = new Map(); // message id -> usage; one answer is logged several times
     this.events = new Map(); // id -> { t, kind, name }
     this.picked = new Map(); // task number -> { t, session }: who last moved it to doing on the board
@@ -139,20 +142,57 @@ export class Logs {
       this.#listedAt = now;
     }
     const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
+    if (!this.#isRecalled) { this.#isRecalled = true; await this.#recall(found.filter((x) => x.st)); }
     const begun = Date.now(), runs = (x) => !!first?.includes(x.session);
     let read = false;
     for (const x of found.filter((y) => y.st).sort((a, b) => runs(b) - runs(a) || b.st.mtimeMs - a.st.mtimeMs)) {
-      if (this.files.get(x.file)?.offset === x.st.size) { this.files.get(x.file).mtime = x.st.mtimeMs; continue; }
+      const f = this.files.get(x.file);
+      if (f?.isRecalled ? !runs(x) && isSame(f, x.st) : f?.offset === x.st.size) { f.mtime = x.st.mtimeMs; continue; }
       if (first && read && !runs(x) && Date.now() - begun > this.sliceMs) return;
       await this.#readFile(x).catch(missing);
       read = true;
     }
     this.ready = true;
+    if (this.#memory && this.#unsaved >= this.#rememberBytes) await this.#remember().catch((e) => console.error('Remembering the logs failed:', e.message));
+  }
+
+  /** Takes over what an earlier server read from the logs that are still the same. Anything odd about it, and all are read. */
+  async #recall(found) {
+    if (!this.#memory) return;
+    try {
+      const [head, ...logs] = (await fs.readFile(this.#memory, 'utf8')).trimEnd().split('\n').map((l) => JSON.parse(l));
+      if (head.version !== this.#version || head.projectsDir !== this.projectsDir) return;
+      if (!logs.every((l) => [l.messages, l.events, l.picks].every((rows) => Array.isArray(rows) && rows.every(Array.isArray)))) throw new Error('It holds something else.');
+      const known = new Map(logs.map((l) => [l.name, l]));
+      for (const { file, st, session, sub } of found) {
+        const l = known.get(path.relative(this.root, file));
+        if (!l || !isSame(l, st)) continue;
+        const f = { offset: l.offset, size: l.size, mtime: l.mtime, sub, session, live: newLive(), isRecalled: true };
+        this.files.set(file, f);
+        for (const [id, t, model, project, isSub, input, output, cacheRead, cacheWrite] of l.messages) this.#message(id, { t, day: localDay(t), model, project, sub: isSub, input, output, cacheRead, cacheWrite }, f);
+        for (const [id, t, kind, name] of l.events) this.#event(id, t, kind, name, f);
+        for (const [n, t] of l.picks) this.#pick(n, t, f);
+      }
+    } catch (e) { if (e.code !== 'ENOENT') console.error('The remembered logs are of no use, so all are read:', e.message); }
+  }
+
+  /** Keeps ids, times, token counts and names, by log, so that a removed log goes. Never what a call does or a plan says: that can hold anything. */
+  async #remember() {
+    this.#unsaved = 0; // also if it fails: not again at every scan
+    const logs = new Map([...this.files].filter(([, f]) => f.size !== undefined).map(([file, f]) => [f, { name: path.relative(this.root, file), size: f.size, mtime: f.mtime, offset: f.offset, messages: [], events: [], picks: [] }]));
+    const keep = (kind, x, row) => { for (const f of [x.of].flat()) logs.get(f)?.[kind].push(row); };
+    for (const [id, m] of this.messages) keep('messages', m, [id, m.t, m.model, m.project, m.sub, m.input, m.output, m.cacheRead, m.cacheWrite]);
+    for (const [id, e] of this.events) keep('events', e, [id, e.t, e.kind, e.name]);
+    for (const [n, p] of this.picked) keep('picks', p, [n, p.t]);
+    await fs.mkdir(path.dirname(this.#memory), { recursive: true });
+    await fs.writeFile(`${this.#memory}.tmp`, [{ version: this.#version, projectsDir: this.projectsDir }, ...logs.values()].map((l) => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
+    await fs.rename(`${this.#memory}.tmp`, this.#memory);
   }
 
   async #readFile({ file, st, session, sub }) {
     let f = this.files.get(file);
     if (!f) this.files.set(file, f = { offset: 0, sub, session, live: newLive() });
+    if (f.isRecalled) { f.isRecalled = false; f.offset = 0; } // what it is doing was not remembered
     f.mtime = st.mtimeMs;
     if (st.size < f.offset) f.offset = 0; // rewritten: read again, ids keep it from counting twice
     if (st.size === f.offset) return; // empty
@@ -170,7 +210,9 @@ export class Logs {
         }
         for (const line of buf.toString('utf8', 0, end).split('\n')) this.#line(line, f);
         f.offset += end + 1;
+        this.#unsaved += end + 1;
       }
+      f.size = st.size;
     } finally { await h.close(); }
   }
 
@@ -192,9 +234,9 @@ export class Logs {
     if (o.type === 'assistant') this.#assistant(o, t, f);
     else if (o.type === 'call-started') { const p = f.live.pending.get(o.toolUseId); f.live.logsStarts = true; if (p) p.started = true; }
     else if (o.type === 'pr-link') f.live.pr = prLink(o) ?? f.live.pr;
-    else if (o.type === 'user') this.#command(o, t);
-    else if (o.type === 'attachment' && o.attachment?.type === 'hook_success') this.#event(o.uuid, t, 'hooks', hookLabel(o.attachment.command));
-    else if (o.subtype === 'stop_hook_summary') (o.hookInfos || []).forEach((h, i) => this.#event(`${o.uuid}:${i}`, t, 'hooks', hookLabel(h.command)));
+    else if (o.type === 'user') this.#command(o, t, f);
+    else if (o.type === 'attachment' && o.attachment?.type === 'hook_success') this.#event(o.uuid, t, 'hooks', hookLabel(o.attachment.command), f);
+    else if (o.subtype === 'stop_hook_summary') (o.hookInfos || []).forEach((h, i) => this.#event(`${o.uuid}:${i}`, t, 'hooks', hookLabel(h.command), f));
   }
 
   /** Keeps what a session left running when its call returned: a command, a helper or a monitor. */
@@ -219,11 +261,8 @@ export class Logs {
     f.live.model = m.model;
     f.live.answer = m.id;
     if (m.id && m.model && m.model !== '<synthetic>') {
-      const old = this.messages.get(m.id), out = num(u.output_tokens);
-      if (!old) {
-        this.messages.set(m.id, { t, day: localDay(t), model: m.model, project: projectOf(o.cwd, this.projectsDir), sub: f.sub,
-          input: num(u.input_tokens), output: out, cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) });
-      } else if (out > old.output) old.output = out;
+      this.#message(m.id, { t, day: localDay(t), model: m.model, project: projectOf(o.cwd, this.projectsDir), sub: f.sub,
+        input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens), cacheWrite: num(u.cache_creation_input_tokens) }, f);
     }
     for (const c of Array.isArray(m.content) ? m.content : []) {
       if (c?.type !== 'tool_use' || !c.name) continue;
@@ -232,26 +271,38 @@ export class Logs {
       if (starts && /^mcp__[\w-]+__task_update$/.test(c.name)) this.#pick(Number(String(c.input.id).replace('#', '')), t, f);
       if (c.name === 'TaskStop') f.live.background.delete(c.input?.task_id);
       f.live.steps.take(c.id, c.name, c.input);
-      if (!BOOKKEEPING.test(c.name)) this.#event(c.id, t, 'tools', toolLabel(c.name));
-      if (c.name === 'Skill') this.#event(`${c.id}:s`, t, 'skills', c.input?.skill);
+      if (!BOOKKEEPING.test(c.name)) this.#event(c.id, t, 'tools', toolLabel(c.name), f);
+      if (c.name === 'Skill') this.#event(`${c.id}:s`, t, 'skills', c.input?.skill, f);
     }
   }
 
-  #command(o, t) {
+  #command(o, t, f) {
     const c = o.message?.content;
     for (const text of typeof c === 'string' ? [c] : (c || []).filter((x) => x?.type === 'text').map((x) => x.text)) {
       const m = /^\s*<command-(?:name|message)>/.test(text) && /<command-name>\/?([^<]+)<\/command-name>/.exec(text);
-      if (m) this.#event(o.uuid, t, 'commands', '/' + m[1].trim());
+      if (m) this.#event(o.uuid, t, 'commands', '/' + m[1].trim(), f);
     }
   }
 
   #pick(num, t, f) {
-    if (!(this.picked.get(num)?.t >= t)) this.picked.set(num, { t, session: f.session });
+    if (!(this.picked.get(num)?.t >= t)) this.picked.set(num, { t, session: f.session, of: f });
   }
 
-  #event(id, t, kind, name) {
-    if (id && name && !this.events.has(id)) this.events.set(id, { t, kind, name });
+  #message(id, m, f) {
+    const old = this.messages.get(id);
+    if (!old) this.messages.set(id, { ...m, of: f });
+    else { owned(old, f); if (m.output > old.output) old.output = m.output; }
+  }
+
+  #event(id, t, kind, name, f) {
+    if (!id || !name) return;
+    const old = this.events.get(id);
+    if (old) owned(old, f); else this.events.set(id, { t, kind, name, of: f });
   }
 }
+
+const isSame = (f, st) => f.size === st.size && f.mtime === st.mtimeMs;
+/** Notes the log `x` stands in, in `of`: one, or a list, as a resumed session's log repeats another. */
+const owned = (x, f) => { if (x.of !== f && !(Array.isArray(x.of) && x.of.includes(f))) x.of = [x.of, f].flat(); };
 
 const newLive = () => ({ pending: new Map(), background: new Map(), failed: false, logsStarts: false, answer: undefined, model: null, pr: null, steps: new Steps() });

@@ -36,7 +36,7 @@ async function bodyOf(req) {
 
 /** `key`: what readKey() gives. `quit`: ends this server for a newer one; without it nobody can. */
 export function createServer({ key: secret, version = VERSION, quit = null, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
-  const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir });
+  const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir, memory: path.join(claudeDir, 'robots', 'read-logs.jsonl'), version });
   const reports = new Reports(), alerts = new Alerts();
   const crew = new Crew({ file: crewFile, board });
   const plugins = new Plugins(claudeDir);

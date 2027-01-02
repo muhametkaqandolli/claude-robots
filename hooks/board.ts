@@ -306,6 +306,16 @@ export function describe(tasks: readonly BoardTask[], status?: BoardStatus): str
   }).join('\n\n')
 }
 
+/** The projects besides `own`, each with how many tasks it has, so that the model knows what else it can ask for; '' when there are none. */
+export function describeOthers(tasks: readonly BoardTask[], own?: string): string {
+  const names = projects(tasks).filter(p => p !== own)
+  const rows = names.map(p => {
+    const { done, ...open } = counts(inProject(tasks, p))
+    return `- ${p}: ${open.todo + open.doing + open.waiting} open, ${done} done`
+  })
+  return names.length ? `${own ? 'Other projects' : 'Projects'}, only counted here (name one with "project", or ask for "all"):\n${rows.join('\n')}` : ''
+}
+
 /** The board for the model: one project, or every project under its own heading. */
 export function describeProjects(tasks: readonly BoardTask[], status?: BoardStatus, project?: string): string {
   const names = project ? [project] : projects(tasks)

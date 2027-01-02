@@ -279,6 +279,14 @@ test('a session in a new project folder shows that project and files new tasks u
   expect(await asked({ project: 'bakery' })).not.toContain('The fuse was loose')
   expect(await asked({ id: `#${num}` })).toContain('The fuse was loose')
   expect(await asked({ id: '999' })).toContain('No task 999')
+  // its own project in full, the others only counted, and everything only for a real yes
+  for (const more of [{}, { all: false }, { all: 'no' }]) {
+    expect(await asked(more)).toMatch(/# sudoku.*Hint button.*- bakery: 0 open, 1 done/)
+    expect(await asked(more)).not.toMatch(/# bakery|Oven bug/)
+  }
+  expect(await asked({ status: 'done' })).not.toContain('Hint button')
+  expect(await asked({ all: true })).toMatch(/# bakery.*Oven bug.*# sudoku.*Hint button/)
+  expect(await asked({ project: 'bakery' })).not.toMatch(/sudoku/)
 
   await ui.input({ key: 'add:0', text: 'Daily puzzle' })
   expect(board().find(t => t.id === 'daily-puzzle')?.project).toBe('sudoku')
@@ -482,7 +490,9 @@ test('what another session changed shows in the pane, also after Claude read the
   const ui = await $.ui.mount({ plugin: 'robots', surface: 'desktop', component: 'Pane', requestId: 'tasks', props: { title: 'Tasks', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
   file.text = serialize(addTask(parseBoard(file.text), { title: 'Theirs' }, '2026-12-30').tasks)
   file.version++
-  await $.tool.call({ tool: 'mcp__robots__board' } as any)
+  const outside = JSON.stringify(await $.tool.call({ tool: 'mcp__robots__board' } as any)) // a session in no project has none to show in full
+  expect(outside).toMatch(/Projects, only counted here.* open, /)
+  expect(outside).not.toContain('Theirs')
   await clock.advance(3000)
   expect(await ui.find({ key: 't:theirs' })).toBeDefined()
   await ui.unmount()

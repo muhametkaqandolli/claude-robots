@@ -1,6 +1,7 @@
 // What the server answers, one function a route. Each gets the server's own things and the call: `json()` is its body, `send` answers it.
 // The door, which decides who may ask, is in server.mjs.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,7 @@ const live = async ({ logs, reports, robots }) => { const limits = reports.limit
 const foldersIn = async ({ claudeDir, projectsDir }) => { const mods = path.join(claudeDir, 'mods').replaceAll('\\', '/'); try { return [projectsDir, ...(await fs.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => `${projectsDir}/${d.name}`), ...await fs.stat(mods).then(() => [mods], () => [])]; } catch { return []; } };
 const newSession = ({ openInApp }, folder, text) => openInApp(!folder ? 'claude://code/new' : `claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
 
-/** A session's regular report. It gets everyone's robots back, and a prompt when one is left for it. */
+/** A session's regular report. It gets everyone's robots back, or only `same` while it `has` them as they are, and a prompt when one is left for it. */
 export async function report(server, { json, send, res }) {
   const { alerts, crew, logs, reports, robots, settings, version } = server;
   const said = json();
@@ -34,7 +35,9 @@ export async function report(server, { json, send, res }) {
   if (prompt && !confirms) { server.answering++; res.on('close', () => { server.answering--; }); } // at once: from here on only this answer holds it
   const key = (took || (prompt && !confirms)) && (await robots.shown()).find((s) => s.id === said.session)?.key;
   if (key) await crew.took(key); // before the answer is made, which shows it
-  return send(200, 'application/json', JSON.stringify({ ...(await live(server)), today: server.today.output, folders: await foldersIn(server), alerts: alerts.list, sound: settings.sound, prompt: prompt?.text ?? null, promptId: prompt?.id ?? null, outdated: isNewer(said.version, version) }));
+  const view = { ...(await live(server)), today: server.today.output, folders: await foldersIn(server), sound: settings.sound };
+  const id = createHash('sha256').update(JSON.stringify(view)).digest('hex').slice(0, 16);
+  return send(200, 'application/json', JSON.stringify({ ...(said.has === id ? { same: true } : view), id, alerts: alerts.list, prompt: prompt?.text ?? null, promptId: prompt?.id ?? null, outdated: isNewer(said.version, version) }));
 }
 
 /** A newer mod starts its own server next; an older one never ends a newer server, so they don't take turns. */

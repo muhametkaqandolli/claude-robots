@@ -124,6 +124,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 - **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.
 - "Something else answers on port 4600": another program or another account's dashboard has the port, or an older version of this server still runs. Only one can have it; stop that one.
 - When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`). A dashboard page in a hidden tab asks every 30 seconds, for its title, and keeps no server running.
+- **Reports:** each session tells the server about itself every 3 seconds, or 9 while its pane is hidden, and gets all robots and tasks back. While nothing changed the answer is only "same".
 - **Updates:** a session with a newer mod ends an older server and starts its own, by the version in `.claude-plugin/plugin.json`. An older mod leaves a newer server alone, so sessions on different versions don't take turns. Not while a task is on its way to a session, nor for a server you started yourself.
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it, or raise the version.
 - Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three on Windows and macOS for every pull request (`.github/workflows/tests.yml`), and a type check of the mod.

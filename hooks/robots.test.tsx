@@ -69,7 +69,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
   on('session.root', () => ({ value: 'C:\\Users\\me' }))
   on('fs.exists', (_: any, e: any) => ({ value: !e.path.endsWith('.done.json') }))
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, pane: 'shown' as 'shown' | 'behind' | 'waits' | 'closed', promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
+  const sent = { reports: [] as any[], opened: [] as string[], decided: [] as any[], prompts: [] as string[], closed: [] as any[], looked: [] as any[], app: null as string | null, refuse: false, pane: 'shown' as 'shown' | 'behind' | 'waits' | 'closed', promptId: null as string | null, runs: [] as string[][], stdin: undefined as string | undefined, exitCode: 0, toasts: [] as string[], server: 'ours' as 'ours' | 'older' | 'other' | 'repeats', key: KEY as string | null, asked: [] as string[], answers: [] as string[], readBoard: null as null | (() => unknown), version: '0.2.0', quits: 204, settings: null as string | null, panes: [] as string[] }
   on('command.register', () => ({ value: { command: 'robots' } }))
   on('ui.open', (_: any, e: any) => { sent.panes.push(e.id); return { value: { isPlaced: true } } })
   on('ui.panes', () => ({ value: sent.pane === 'closed' ? [] : [{ id: 'robots', title: 'Robots', isShown: sent.pane === 'shown', isFocused: false, isPlaced: sent.pane !== 'waits' }] }))
@@ -115,6 +115,14 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
       if (!asksWho || !isUp() || sent.server !== 'ours') open-- // after a good hello comes the call itself
     }
   })
+  const names: string[] = [] // each view's name, as the server gives them
+  const viewFor = (has: unknown, { outdated, ...view }: any) => {
+    const text = JSON.stringify(view)
+    if (!names.includes(text)) names.push(text)
+    const id = `v${names.indexOf(text)}`
+    sent.answers.push(has === id ? 'same' : id)
+    return has === id ? { same: true, id, outdated } : { ...view, id, outdated }
+  }
   const answer = async (e: any) => {
     if (!isUp()) throw new Error('refused')
     const h = e.init.headers
@@ -128,7 +136,7 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     }
     if (e.url.endsWith('/api/hello')) return reply('')
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
-    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt(), promptId: sent.promptId })) }
+    if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...viewFor(JSON.parse(e.init.body).has, { ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null }), alerts: alerts(), prompt: prompt(), promptId: sent.promptId })) }
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review|gone)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     if (e.url.endsWith('/api/quit')) {
       sent.decided.push(['quit', JSON.parse(e.init.body)])
@@ -234,6 +242,32 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
     await ui.unmount()
   }
   expect(sent.reports[0].limits.five.pct).toBe(12.4)
+})
+
+test('a view this session has already is not sent again, and what comes with it still counts', async ($, on) => {
+  let today = 1, alerts: any[] = [], prompt: string | null = null
+  const { clock, sent } = world(on, () => true, () => alerts, () => prompt, 62.4, v => ({ ...v, today }))
+  await start($)
+  const ui = await mount($, { ...PANE, surface: 'desktop' })
+  await clock.advance(3000)
+  await clock.advance(3000)
+  await clock.advance(3000)
+  expect([sent.answers[0], sent.answers.at(-1), [...new Set(sent.answers)]]).toEqual(['v0', 'same', ['v0', 'same']])
+  expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined() // it stays as it was
+
+  alerts = [{ id: 5, session: 'other', kind: 'needs', text: 'bakery needs you' }]
+  prompt = 'Bake'
+  sent.promptId = 'p1'
+  await clock.advance(3000)
+  expect([sent.answers.at(-1), sent.toasts.pop(), sent.prompts]).toEqual(['same', 'bakery needs you', ['Bake']])
+
+  today = 2_000_000
+  await clock.advance(3000)
+  expect(sent.answers.at(-1)).toBe('v1')
+  expect(await ui.see({ type: 'Text', text: /Today 2\.0M tokens written/ })).toBeDefined()
+  await clock.advance(3000)
+  expect(sent.answers.at(-1)).toBe('same')
+  await ui.unmount()
 })
 
 test('a robot gets a name, shows its helpers, and stays when it sleeps', async ($, on) => {

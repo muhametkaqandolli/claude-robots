@@ -162,6 +162,20 @@ test('a quiet log is looked at every few minutes, and everything that runs, is n
   assert.equal(today(), 479 + 32 + 512, 'in the end everything counts');
 });
 
+test('a report brings the whole view only when the session has another one', async (t) => {
+  const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [{ id: 'a', num: 1, project: 'bakery', title: 'Oven', status: 'todo', rank: 1 }] }) }, t);
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {} }); await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const report = async (more) => (await fetch(`http://127.0.0.1:${server.address().port}/api/report`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify({ session: 'a', waiting: [], took: null, ...more }) })).json();
+  let first; for (let i = 0; i < 50 && !first?.ready; i++) { first = await report(); await new Promise((r) => setTimeout(r, 50)); }
+  assert.deepEqual([first.tasks.length, typeof first.id, first.same], [1, 'string', undefined]);
+  const same = await report({ has: first.id });
+  assert.deepEqual(same, { same: true, id: first.id, alerts: [], prompt: null, promptId: null, outdated: false });
+  for (const has of ['x', null, 5, {}]) assert.equal((await report({ has })).tasks.length, 1);
+  await fs.writeFile(path.join(dir, 'robots/board.json'), JSON.stringify({ tasks: [] })); await fs.utimes(path.join(dir, 'robots/board.json'), new Date(), new Date(Date.now() + 5000));
+  const next = await report({ has: first.id });
+  assert.deepEqual([next.tasks, next.same, next.id === first.id], [[], undefined, false], 'something changed: all of it');
+});
+
 test('a page in a hidden tab gets its answer and keeps no server running', async (t) => {
   const { dir } = await setup({}, t), { server, idleFor } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {} });
   await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
@@ -651,7 +665,7 @@ test('the forecast goes by the last hour, else the average, and stays silent whe
   assert.equal(runsOutAt('five', five(20, 3), [{ at: NOW - HOUR / 2, pct: 0 }], NOW), NOW + 2 * HOUR); // busy lately: 40% an hour
   assert.equal(runsOutAt('five', five(50, 3), [{ at: NOW - HOUR, pct: 50 }], NOW), null); // quiet lately
   assert.equal(runsOutAt('five', five(5, 4.9), [{ at: NOW - 60_000, pct: 1 }], NOW), null); // too early
-  assert.equal(runsOutAt('five', five(100, 1), [], NOW), NOW);
+  assert.deepEqual([0, 3000, 200_000].map((ms) => runsOutAt('five', five(100, 1), [], NOW + ms)), [NOW, NOW, NOW], 'the same for a while: no redraw at every report');
   assert.equal(runsOutAt('week', five(50, 6 * 24), [], NOW), NOW + DAY);
   assert.equal(runsOutAt('week', five(5, 7 * 24 - 2), [], NOW), null);
 });

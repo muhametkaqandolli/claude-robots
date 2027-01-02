@@ -96,6 +96,7 @@ let version: string | null = null // the one this session loaded
 let replacedAt = -Infinity
 let lastAlert: number | null = null
 let asking = false
+let has: string | undefined // which view this session got last, as the server names it
 let background = true // the setting, read when the session starts
 let isMac = false
 let elsewhere = false // neither Windows nor macOS: the server can't be started
@@ -205,13 +206,14 @@ async function report($: EngineInterface) {
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
-    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version, took: await read($, tookAtom) }, { timeoutMs: 5000 })
+    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version, took: await read($, tookAtom), has }, { timeoutMs: 5000 })
     if (!ok) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
     }
-    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null; promptId?: string | null; outdated?: boolean }
-    const view: RobotView = {
+    const got = JSON.parse(text) as RobotView & { id?: string; same?: boolean; alerts: RobotAlert[]; prompt: string | null; promptId?: string | null; outdated?: boolean }
+    const before = await read($, viewAtom)
+    const view: RobotView = got.same && before ? before : {
       sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch })), // not the rest, such as times, which would draw the pane anew each time
       tasks: got.tasks,
       folders: got.folders,
@@ -232,8 +234,8 @@ async function report($: EngineInterface) {
       }
       void $.prompt.submit({ text: got.prompt })
     }
-    const before = await read($, viewAtom)
     if (JSON.stringify(before) !== JSON.stringify(view)) await update($, viewAtom, () => view) // else nothing is redrawn
+    has = got.id // only now: what it names is kept
     if ((await read($, problemAtom)) !== null) await update($, problemAtom, () => null)
     if ((await read($, meAtom)) !== session) await update($, meAtom, () => session)
     if (seen) for (const s of view.sessions) if (s.asleep) void stillThere($, s.key)

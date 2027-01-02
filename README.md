@@ -127,7 +127,7 @@ A robot shows the pull request its session worked on last, and what it waits for
 - **Reports:** each session tells the server about itself every 3 seconds, or 9 while its pane is hidden, and gets all robots and tasks back. While nothing changed the answer is only "same".
 - **Updates:** a session with a newer mod ends an older server and starts its own, by the version in `.claude-plugin/plugin.json`. An older mod leaves a newer server alone, so sessions on different versions don't take turns. Not while a task is on its way to a session, nor for a server you started yourself.
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it, or raise the version.
-- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three on Windows and macOS for every pull request (`.github/workflows/tests.yml`), and a type check of the mod.
+- Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three, and a type check of the mod, on Windows for every pull request, and on Windows and macOS after a merge, where the newest one counts (`.github/workflows/tests.yml`). For a branch on both: `gh workflow run tests.yml --ref <branch>`.
 - Type check: `node tools/types.mjs <path of claude.exe>` once per Claude Code version, then `npx --package typescript tsc --project .` (GitHub's TypeScript version is in the workflow).
 
 ## License

@@ -3,7 +3,8 @@
 What it does and where things are: [README.md](README.md). Rules for changing it:
 
 - **Nothing personal in here**, not in code, tests, notes or commit messages: no names, clients, real project names, home folders or email addresses. Tests use `web-shop`, `bakery`, `blog` and `C:/Users/me`. The git hooks check it (`git config core.hooksPath .githooks`); never skip them, and never write the private word list into this repo.
-- No fixed paths: `hooks/place.ts` and `server/lib/place.mjs` find the folders the same way. Change both together.
+- No fixed paths: `placeFrom` in `shared/rules.mjs` finds the folders, for the mod and the server.
+- A rule that both the mod and the server go by stands once, in `shared/rules.mjs`, without Node and without `$`.
 - Push a branch, open its pull request and merge it once the check on GitHub is green, without asking: the owner said yes to that for good. Never push to `main` directly, and never publish (make the repo public, a release) unless the owner asks for it.
 - Load the `plugin-authoring` skill before changing the mod.
 - A mod may hook an event without a matcher only once, so `hooks/register.tsx` holds the shared `session.start`.

@@ -8,7 +8,7 @@ import path from 'node:path';
 const KEY = /^[0-9a-f]{64}$/;
 const FRESH_MS = 30_000; // a call is as good as this old, and only once
 
-/** The same as `proof` in hooks/proof.ts: keep the two alike. */
+/** The mod, which has no Node, makes the same in hooks/proof.ts. Tests on both sides hold them to the same result. */
 export const proof = (key, ...parts) => createHmac('sha256', key).update(JSON.stringify(parts)).digest('hex');
 
 const same = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));

@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
 
+import { BRIEF_MAX, REVIEWS } from '../shared/rules.mjs'
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
 import { readPlace } from './place'
 import { proof } from './proof'
@@ -47,7 +48,6 @@ const COLOR: Record<RobotState, string> = { working: 'suggestion', needs: 'warni
 const TONE: Record<RobotPr['tone'], string> = { good: 'success', busy: 'suggestion', warning: 'warning', critical: 'error', quiet: 'inactive' }
 
 /** What a Review can look for, as the server and the skill review-project know it. */
-const REVIEWS = [['bugs security tests', 'Bugs & security'], ['speed simpler', 'Speed & simpler code'], ['design features', 'Design & features'], ['everything', 'Everything']] as const
 
 /** A to-do its robot is on right now. */
 const LIVE: RobotTask['now'][] = ['sent', 'working', 'needs']
@@ -70,7 +70,6 @@ const QUEUE = {
   },
 }
 
-const BRIEF_MAX = 4000 // the same as in server/lib/answers.mjs
 const PROJECT_TOOL = 'mcp__robots__new_project'
 const PROJECT = {
   name: 'new_project',

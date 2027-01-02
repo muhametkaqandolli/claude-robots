@@ -1,9 +1,5 @@
+import { DEFAULT_PROJECT, STATUSES, TITLE_MAX, asProject, byLabels, folderOf, lastNum, oneLine, readBoard, titleOf } from '../shared/rules.mjs'
 import type { BoardDeleted, BoardEffect, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
-
-export const STATUSES: readonly BoardStatus[] = ['todo', 'doing', 'waiting', 'done']
-export const KINDS: readonly BoardKind[] = ['feature', 'fix', 'question', 'setup']
-
-export const LEVELS: readonly BoardLevel[] = ['high', 'medium', 'low']
 
 export const STATUS_NAME: Record<BoardStatus, string> = {
   todo: 'To do',
@@ -18,36 +14,12 @@ export const KIND_TAG: Record<BoardKind, string> = {
   setup: 'SETUP',
 }
 
-/** The project of a task that names none. */
-export const DEFAULT_PROJECT = 'general'
-
-/** A project name as the board keeps it: a folder's name in small letters ("web-shop", "my app"), or undefined for one it cannot.
- *  It goes into prompts, so it is one short line, as a title is. The same as `projectName` in server/lib/crew.mjs. */
-export function asProject(v: unknown): string | undefined {
-  if (typeof v !== 'string') return undefined
-  const name = v.trim().toLowerCase()
-  return name && name.length <= 100 && oneLine(name) === name && !/^\.|[\\/:*?"<>|]/.test(name) ? name : undefined
-}
-
 /**
  * The project a session works on: the folder in the projects folder it started in, a worktree inside
  * one included, or "mods" for ~/.claude/mods; undefined for the projects folder itself or anywhere else.
  */
 export function homeProject(root: string, projectsDir: string): string | undefined {
-  const at = root.replace(/\\/g, '/')
-  if (/\/\.claude\/mods(\/|$)/i.test(at)) return 'mods'
-  const dir = `${projectsDir}/`
-  return at.toLowerCase().startsWith(dir.toLowerCase()) ? asProject(at.slice(dir.length).split('/')[0]) : undefined
-}
-
-/** `path` seen from the folder `from`, with forward slashes and without "..". */
-export function resolvePath(from: string, path: string): string {
-  const to = path.trim().replace(/\\/g, '/'), out: string[] = []
-  for (const part of (/^([a-z]:)?\//i.test(to) ? to : `${from.replace(/\\/g, '/')}/${to}`).split('/')) {
-    if (part === '..') out.pop()
-    else if (part !== '.' && (part || !out.length)) out.push(part)
-  }
-  return out.join('/')
+  return /[\\/]\.claude[\\/]mods([\\/]|$)/i.test(root) ? 'mods' : asProject(folderOf(root, projectsDir))
 }
 
 /** The projects on the board, by name, with the session's own even before its first task. */
@@ -77,76 +49,9 @@ export const fmtDay = (iso: string) => {
   return m && d ? `${d} ${MONTHS[m - 1]}` : iso
 }
 
-const isStatus = (v: unknown): v is BoardStatus => STATUSES.includes(v as BoardStatus)
-const isKind = (v: unknown): v is BoardKind => KINDS.includes(v as BoardKind)
-
-export const asLevel = (v: unknown): BoardLevel | null => (LEVELS.includes(v as BoardLevel) ? (v as BoardLevel) : null)
-
-export const TITLE_MAX = 200
-/** One line without characters nobody sees, as a title goes into prompts. The same characters as in server/lib/crew.mjs. */
-export const oneLine = (text: string) => text.replace(/[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u{e0000}-\u{e007f}]+/gu, ' ').trim()
 export const isTooLong = (title: string) => [...title].length > TITLE_MAX
 
-/** Throws on what it would have to leave out: the next change writes the whole board, and that would be gone. */
-export function normalize(raw: unknown): BoardTask[] {
-  if (!Array.isArray(raw)) throw new Error('It holds no list of tasks.')
-  return raw.map((item, i) => {
-    const x = (item ?? {}) as Record<string, unknown>
-    if (typeof x.id !== 'string' || !x.id) throw new Error(`Task ${i + 1} in its list has no id.`)
-    return {
-      id: x.id,
-      num: typeof x.num === 'number' && Number.isInteger(x.num) && x.num > 0 ? x.num : 0,
-      project: asProject(x.project) ?? DEFAULT_PROJECT,
-      title: oneLine(String(x.title ?? '')),
-      note: String(x.note ?? ''),
-      kind: isKind(x.kind) ? x.kind : 'feature',
-      status: isStatus(x.status) ? x.status : 'todo',
-      priority: asLevel(x.priority),
-      impact: asLevel(x.impact),
-      ref: String(x.ref ?? ''),
-      rank: typeof x.rank === 'number' && Number.isFinite(x.rank) ? x.rank : 0,
-      created: typeof x.created === 'string' ? x.created : '',
-      done_on: typeof x.done_on === 'string' ? x.done_on : null,
-    }
-  })
-}
-
-/** The board's tasks and the last number it gave, which may be that of a task deleted since. Throws on a file it does not understand. */
-export function readBoard(text: string): { tasks: BoardTask[]; last: number; deleted: BoardDeleted[]; gone: number[] } {
-  const data: unknown = JSON.parse(text)
-  const { version = 1, tasks: raw, last: said, deleted, gone } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown; deleted?: unknown; gone?: unknown }
-  if (version !== 1) throw new Error('It is in a format this version does not know.')
-  const last = Number.isSafeInteger(said) ? (said as number) : 0 // none in a board from before it was kept
-  const tasks = numbered(normalize(raw), last)
-  return { tasks, last: lastNum(tasks, last), deleted: asDeleted(deleted), gone: (Array.isArray(gone) ? gone : []).filter(n => Number.isSafeInteger(n)) }
-}
-
-/** Unlike a task on the board, a deleted one that makes no sense is left out. */
-const asDeleted = (raw: unknown): BoardDeleted[] => (Array.isArray(raw) ? raw : []).flatMap(x => {
-  try {
-    const [task] = normalize([x?.task])
-    return task?.num && Number.isFinite(x.at) ? [{ task, at: x.at as number }] : []
-  } catch {
-    return []
-  }
-})
-
 export const parseBoard = (text: string) => readBoard(text).tasks
-
-const lastNum = (tasks: readonly BoardTask[], last: number) => Math.max(0, last, ...tasks.map(t => t.num))
-
-/** Gives a task with no number, or a number already taken, the next free one, in file order. */
-export function numbered(tasks: readonly BoardTask[], last = 0): BoardTask[] {
-  const seen = new Set<number>()
-  let free = lastNum(tasks, last) + 1
-  return tasks.map(t => {
-    if (t.num && !seen.has(t.num)) {
-      seen.add(t.num)
-      return t
-    }
-    return { ...t, num: free++ }
-  })
-}
 
 /** A task by its number ("12", "#12") or its id. */
 export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | undefined {
@@ -199,13 +104,11 @@ export function restoreTask(tasks: readonly BoardTask[], deleted: readonly Board
   return [...tasks, ids.has(task.id) ? { ...task, id: slug(task.title, ids) } : task]
 }
 
-const weight = (v: BoardLevel | null) => LEVELS.indexOf(v ?? 'medium') // no label counts as medium
-
-/** A lane in display order: Done newest first, the others by priority, impact and then rank. The same as in server/lib/crew.mjs. */
+/** A lane in display order: Done newest first, the others by priority, impact and then rank. */
 export function lane(tasks: readonly BoardTask[], status: BoardStatus): BoardTask[] {
   const list = tasks.filter(t => t.status === status)
   if (status === 'done') return list.sort((a, b) => (b.done_on ?? '').localeCompare(a.done_on ?? '') || b.rank - a.rank)
-  return list.sort((a, b) => weight(a.priority) - weight(b.priority) || weight(a.impact) - weight(b.impact) || a.rank - b.rank)
+  return list.sort(byLabels)
 }
 
 export function edgeRank(tasks: readonly BoardTask[], status: BoardStatus, where: 'top' | 'bottom'): number {
@@ -238,14 +141,13 @@ export type TaskPatch = Partial<Omit<BoardTask, 'id' | 'num' | 'rank' | 'created
 /** A title that is too long is cut, and stands in full at the top of the note. */
 export function addTask(tasks: readonly BoardTask[], input: TaskInput, today: string, last = 0): { tasks: BoardTask[]; task: BoardTask } {
   const status = input.status ?? 'todo'
-  const full = oneLine(input.title), note = (input.note ?? '').trim(), isLong = isTooLong(full)
-  const title = isLong ? `${[...full].slice(0, TITLE_MAX - 1).join('')}…` : full
+  const full = oneLine(input.title), note = (input.note ?? '').trim(), title = titleOf(full)
   const task: BoardTask = {
     id: slug(title, new Set(tasks.map(t => t.id))),
     num: lastNum(tasks, last) + 1,
     project: input.project ?? DEFAULT_PROJECT,
     title,
-    note: isLong ? `${full}\n\n${note}`.trim() : note,
+    note: title !== full ? `${full}\n\n${note}`.trim() : note,
     kind: input.kind ?? 'feature',
     status,
     priority: input.priority ?? null,

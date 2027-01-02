@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { addTask, parseBoard, readBoard, serialize, updateTask } from './board'
+import { readBoard } from '../shared/rules.mjs'
+import { addTask, parseBoard, serialize, updateTask } from './board'
 
 const FILE = 'C:/Users/me/.claude/robots/board.json'
 const SETTINGS = 'C:/Users/me/.claude/robots/settings.json'

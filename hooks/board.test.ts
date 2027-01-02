@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeOthers, describeProjects, describeTask, diffEffects, findTask, homeProject, isOld, lane, nextUp, normalize, oldFile, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask, withOld } from './board'
+import { normalize, oneLine, readBoard, resolvePath } from '../shared/rules.mjs'
+import { addTask, bar, describe, describeOthers, describeProjects, describeTask, diffEffects, findTask, homeProject, isOld, lane, nextUp, oldFile, parseBoard, parseQuick, pickProject, projects, restoreTask, serialize, trash, undoable, updateTask, withOld } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -102,6 +103,7 @@ test('a path is read from where it stands', () => {
   expect(resolvePath('C:\\projects\\web-shop-wt', '../web-shop/.git/worktrees/wt\n')).toBe('C:/projects/web-shop/.git/worktrees/wt')
   expect(resolvePath('C:/projects', 'D:\\x\\.\\y\\')).toBe('D:/x/y')
   expect(resolvePath('/home/me', '/srv//a/../b')).toBe('/srv/b')
+  expect(resolvePath('\\\\box\\work\\fix', '../web-shop/.git')).toBe('//box/work/web-shop/.git') // a folder on another computer
 })
 
 test('the progress bar fills to the eighth of a cell', () => {

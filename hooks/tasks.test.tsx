@@ -502,12 +502,13 @@ const OLD_FILE = 'C:/Users/me/.claude/robots/board.done.json'
 const LONG_AGO = ['Oven', 'Fridge', 'Sign'].map((title, i) => ({ id: title.toLowerCase(), num: i + 1, title, note: `About the ${title}`, status: 'done', project: 'general', rank: 1000, done_on: '2026-10-01' }))
 const MIXED = serialize(parseBoard(JSON.stringify([...LONG_AGO, { id: 'menu', num: 4, title: 'Menu', status: 'done', rank: 1000, done_on: '2026-12-20' }, { id: 'a7', num: 5, title: 'Orders', status: 'todo', rank: 1000 }])))
 
-/** A session on a disk where each file has its own version. `before` runs at each write, and may write as another session or refuse. */
+/** A session on a disk where each file has its own version. `before` runs at each write and `looks` when a file is looked for: both may write as another session, or refuse. */
 async function onDisk($: any, on: any, files: Map<string, string>) {
   const clock = mock.clock(on, { now: new Date(2026, 11, 31, 12).getTime() })
   const versions = new Map([...files.keys()].map(f => [f, 1])), toasts: string[] = []
   const disk = {
     before: (_: string) => {},
+    looks: (_: string) => {},
     write(file: string, text: string) { files.set(file, text); versions.set(file, (versions.get(file) ?? 0) + 1) },
     nums: (file: string) => (files.has(file) ? readBoard(files.get(file)!).tasks.map(t => t.num).sort() : null),
     title: (file: string, num: number) => readBoard(files.get(file)!).tasks.find(t => t.num === num)?.title,
@@ -519,7 +520,7 @@ async function onDisk($: any, on: any, files: Map<string, string>) {
     toasts, clock,
   }
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
-  on('fs.exists', (_: any, e: any) => ({ value: files.has(slashes(e.path)) }))
+  on('fs.exists', (_: any, e: any) => { disk.looks(slashes(e.path)); return { value: files.has(slashes(e.path)) } })
   on('fs.read', (_: any, e: any) => ({ value: files.get(slashes(e.path)) ?? '' }))
   on('fs.stat', (_: any, e: any) => { const version = versions.get(slashes(e.path)) ?? 0; return { value: { kind: 'file' as const, size: 1, mtimeMs: version, version, isLink: false } } })
   on('fs.write', (_: any, e: any) => {
@@ -560,18 +561,29 @@ test('tasks done long ago move to their own file, and are read, edited, reopened
   await disk.call('task_update', { id: '5', status: 'waiting' })
   expect(files.get(OLD_FILE)).toBe(moved) // and is not written again for every change
 
-  await disk.call('task_update', { id: '2', title: 'Cold store' }) // still done long ago: stays where it is
+  // the other file is only added to; what stands on the board counts, and an edited old task goes back with the change after
+  await disk.call('task_update', { id: '2', title: 'Cold store' })
+  expect([disk.nums(FILE), disk.title(FILE, 2), files.get(OLD_FILE)]).toEqual([[2, 4, 5], 'Cold store', moved])
+  expect(await ui.find({ key: 't:fridge' })).toBeDefined()
+  await disk.call('task_update', { id: '5', status: 'doing' })
   expect([disk.nums(FILE), disk.nums(OLD_FILE), disk.title(OLD_FILE, 2)]).toEqual([[4, 5], [1, 2, 3], 'Cold store'])
   await disk.call('task_update', { id: '2', status: 'todo' })
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[2, 4, 5], [1, 3]])
+  await disk.call('task_update', { id: '5', status: 'waiting' })
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[2, 4, 5], [1, 2, 3]])
+  expect(await disk.call('board', { status: 'todo', project: 'general' })).toContain('#2 FEAT Cold store')
 
   await disk.call('task_delete', { id: '3' })
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[2, 4, 5], [1]])
   expect(await disk.call('board', { id: '3' })).toContain('No task 3')
   await ui.press({ key: 'undo:3' })
   await disk.clock.advance(3000)
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[2, 4, 5], [1, 3]])
+  expect(await disk.call('board', { id: '3' })).toContain('About the Sign')
   expect(disk.toasts.at(-1)).toBe('#3 is back.')
+  await disk.call('task_delete', { id: '3' })
+  const { tasks, last, gone } = readBoard(files.get(FILE)!)
+  disk.write(FILE, serialize(tasks, last, [], gone)) // a day later: Undo is over
+  await disk.call('task_update', { id: '5', status: 'doing' })
+  expect(await disk.call('board', { id: '3' })).toContain('No task 3')
+  expect(await disk.call('task_add', { title: 'Shelf' })).toContain('Added #6')
   await ui.unmount()
 })
 
@@ -583,33 +595,63 @@ test('a number in the file of old tasks is never given again', async ($, on) => 
   expect(await disk.call('task_add', { title: 'Shelf' })).toContain('Added #4')
 })
 
-test('no old task is lost when sessions write at once, or one stops between the two files', async ($, on) => {
+test('no old task or edit is lost when sessions write at once', async ($, on) => {
   const files = new Map([[FILE, MIXED]]), disk = await onDisk($, on, files)
-  const theirs = (fn: (tasks: ReturnType<typeof parseBoard>) => ReturnType<typeof parseBoard>) => disk.write(FILE, serialize(fn(parseBoard(files.get(FILE)!))))
-  disk.before = file => { // another session reopens #1 after it was copied, before it leaves the board
-    if (file !== FILE) return
-    disk.before = () => {}
-    theirs(tasks => updateTask(tasks, 'oven', { status: 'todo' }, '2026-12-31'))
-  }
+  const own = () => readBoard(files.get(FILE)!)
+  /** Another session that gets in once, just before this one writes `at`. */
+  const meanwhile = (at: string, act: () => void) => { disk.before = file => { if (file === at) { disk.before = () => {}; act() } } }
+
+  // it reopens #1 after that was copied, before it leaves the board
+  meanwhile(FILE, () => disk.write(FILE, serialize(updateTask(own().tasks, 'oven', { status: 'todo' }, '2026-12-31'))))
   await disk.call('task_add', { title: 'Shelf' })
-  expect(disk.nums(FILE)).toEqual([1, 4, 5, 6])
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[1, 4, 5, 6], [1, 2, 3]])
   expect(await disk.call('board', { id: '1' })).not.toContain('done 2026-10-01')
   await disk.call('task_delete', { id: '1' })
-  expect(disk.nums(OLD_FILE)).toEqual([2, 3]) // the copy it left is no ghost
+  expect(await disk.call('board', { id: '1' })).toContain('No task 1') // the copy is no ghost
 
-  disk.before = file => { if (file === FILE) throw new Error('the computer went off') }
-  files.set(FILE, serialize([...parseBoard(files.get(FILE)!), ...parseBoard(JSON.stringify([{ ...LONG_AGO[0], id: 'lamp', num: 7, title: 'Lamp' }]))]))
-  await disk.call('task_add', { title: 'Lost' })
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6, 7], [2, 3, 7]])
-  disk.before = () => {}
-  expect((await disk.call('board', { project: 'general', status: 'done' })).split('Lamp').length).toBe(2) // once
+  // it edits #2 and moves that, while this one is about to copy what it read before
+  disk.write(FILE, serialize([...own().tasks, { ...readBoard(files.get(OLD_FILE)!).tasks.find(t => t.num === 2)!, note: 'Ours' }], 6, [], [1]))
+  meanwhile(OLD_FILE, () => {
+    disk.write(OLD_FILE, serialize(readBoard(files.get(OLD_FILE)!).tasks.map(t => (t.num === 2 ? { ...t, note: 'Theirs' } : t))))
+    disk.write(FILE, serialize(own().tasks.filter(t => t.num !== 2), 6, [], [1]))
+  })
   await disk.call('task_add', { title: 'Door' })
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6, 8], [2, 3, 7]])
+  expect(await disk.call('board', { id: '2' })).toContain('Theirs')
 
-  disk.before = file => { if (file === OLD_FILE) throw new Error('no room') } // then it stays on the board
-  disk.write(FILE, serialize([...parseBoard(files.get(FILE)!), ...parseBoard(JSON.stringify([{ ...LONG_AGO[0], id: 'bell', num: 9, title: 'Bell' }]))]))
-  expect(await disk.call('task_add', { title: 'Stool' })).toContain('Added #10')
-  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[10, 4, 5, 6, 8, 9], [2, 3, 7]])
+  // the same between this one's reading of the two files
+  disk.write(FILE, serialize([...own().tasks, { ...readBoard(files.get(OLD_FILE)!).tasks.find(t => t.num === 3)!, note: 'Ours' }], 7, [], [1]))
+  disk.looks = file => {
+    if (file !== OLD_FILE) return
+    disk.looks = () => {}
+    disk.write(OLD_FILE, serialize(readBoard(files.get(OLD_FILE)!).tasks.map(t => (t.num === 3 ? { ...t, note: 'Theirs' } : t))))
+    disk.write(FILE, serialize(own().tasks.filter(t => t.num !== 3), 7, [], [1]))
+  }
+  await disk.call('task_add', { title: 'Lamp' })
+  expect(await disk.call('board', { id: '3' })).toContain('Theirs')
+})
+
+test('a session that stops between the two files, or can not write the second, loses nothing', async ($, on) => {
+  const files = new Map([[FILE, MIXED]]), disk = await onDisk($, on, files), ui = await pane($)
+  const all = await disk.call('board', { project: 'general', status: 'done' })
+  disk.before = file => { if (file === FILE) throw new Error('the computer went off') }
+  await disk.call('task_add', { title: 'Lost' })
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[1, 2, 3, 4, 5], [1, 2, 3]])
+  disk.before = () => {}
+  expect(await disk.call('board', { project: 'general', status: 'done' })).toBe(all) // each once
+  await disk.call('task_add', { title: 'Door' })
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6], [1, 2, 3]])
+
+  const bell = parseBoard(JSON.stringify([{ ...LONG_AGO[0], id: 'bell', num: 7, title: 'Bell' }]))
+  disk.write(FILE, serialize([...parseBoard(files.get(FILE)!), ...bell]))
+  disk.before = file => { if (file === OLD_FILE) throw new Error('no room') }
+  expect(await disk.call('task_add', { title: 'Stool' })).toContain('Added #8')
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6, 7, 8], [1, 2, 3]])
+  expect(await ui.find({ type: 'Text', text: /Can't write .*board\.done\.json/ })).toBeDefined()
+  disk.before = () => {}
+  await disk.call('task_add', { title: 'Chair' })
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6, 8, 9], [1, 2, 3, 7]])
+  expect(await ui.find({ type: 'Text', text: /Can't write/ })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('a damaged file of old tasks is left alone, and the board goes on without it', async ($, on) => {
@@ -619,9 +661,10 @@ test('a damaged file of old tasks is left alone, and the board goes on without i
   expect(files.get(OLD_FILE)).toBe('{"version":1,"tasks":[{"id"')
   expect(disk.nums(FILE)).toEqual([1, 2, 3, 4, 5, 6])
   expect(await ui.find({ type: 'Text', text: /Can't read .*board\.done\.json/ })).toBeDefined()
-  disk.write(OLD_FILE, serialize([]))
+  disk.write(OLD_FILE, serialize([])) // put right: the pane sees it by itself
+  await disk.clock.advance(3000)
+  expect(await ui.find({ type: 'Text', text: /Can't read/ })).toBeUndefined()
   await disk.call('task_add', { title: 'Door' })
   expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 6, 7], [1, 2, 3]])
-  expect(await ui.find({ type: 'Text', text: /Can't read/ })).toBeUndefined()
   await ui.unmount()
 })

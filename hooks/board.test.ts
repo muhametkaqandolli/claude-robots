@@ -67,7 +67,7 @@ test('the number of a deleted task is never given again', () => {
   expect(readBoard(serialize([], 10)).last).toBe(10) // also with nothing left
   expect(readBoard('{"last":9,"tasks":[{"id":"a","title":"A"}]}').tasks[0]?.num).toBe(10) // one typed into the file by hand
   for (const odd of ['"x"', '-3', '1.5', 'null', '1e300']) expect(readBoard(`{"last":${odd},"tasks":[{"id":"a","title":"A","num":4}]}`).last).toBe(4)
-  for (const empty of ['[]', '{"tasks":[]}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0, deleted: [] })
+  for (const empty of ['[]', '{"tasks":[]}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0, deleted: [], gone: [] })
 })
 
 test('a deleted task is kept for a day, the last 10 of them, and comes back as it was', () => {
@@ -192,7 +192,7 @@ test('a task done over 30 days ago is old, and both files read as one board', ()
   const [old, edge, undated, open] = parseBoard(JSON.stringify([done(1, '2026-11-30'), done(2, '2026-12-01'), done(3, null), { id: 'd1', num: 4, title: 'Open', done_on: '2026-01-01' }]))
   expect([old, edge, undated, open].map(t => isOld(t!, now))).toEqual([true, false, false, false])
   expect(oldFile('C:/Users/me/.claude/robots/board.json')).toBe('C:/Users/me/.claude/robots/board.done.json')
-  const both = withOld([open!, edge!], [old!, { ...edge!, title: 'Stale' }, undated!], [{ task: undated!, at: now }])
-  expect(both.map(t => [t.num, t.title])).toEqual([[4, 'Open'], [2, 'Done 2'], [1, 'Done 1']]) // the board's own wins, the deleted one is gone
+  const both = withOld([open!, edge!], [old!, { ...edge!, title: 'Stale' }, undated!], [3])
+  expect(both.map(t => [t.num, t.title])).toEqual([[4, 'Open'], [2, 'Done 2'], [1, 'Done 1']]) // the board's own wins, and what is gone stays gone
   expect(new Set(both.map(t => t.id)).size).toBe(3)
 })

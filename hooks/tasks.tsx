@@ -135,6 +135,8 @@ const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, 
 let problem: string | null = null
 /** The tasks done long ago, as last read from their own file, and the version of it. `tasks` is null when it can't be used: then it is left alone, and nothing more is moved there. */
 let old: { version: number; tasks: BoardTask[] | null } | null = null
+/** Whether the last try to move tasks there failed. */
+let isStuck = false
 /** The version of the board's file that the pane shows. */
 let shownVersion: number | undefined
 let writing: Promise<unknown> = Promise.resolve()
@@ -195,36 +197,28 @@ async function loadOld($: EngineInterface) {
   }
 }
 
-/** The whole board, from both files, and the version of its main one. That one is read first: a task is written to the other before it leaves it. */
-async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; deleted: BoardDeleted[]; version: number }> {
+type Board = { /** From both files. */ tasks: BoardTask[]; /** Those of the board's own file. */ own: ReadonlySet<BoardTask>; old: { version: number; tasks: BoardTask[] | null }; last: number; deleted: BoardDeleted[]; gone: number[]; version: number }
+
+/** The whole board and the version of its own file. Both files are read as they stood at one moment: else a task on its way from one to the other could be missing, or an older one take its place. */
+async function load($: EngineInterface): Promise<Board> {
   const FILE = await boardFile($)
   if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
-  const board = await readVersion($, FILE).catch(async err => {
-    if (err instanceof Unusable) await setProblem($, err.message)
-    throw err
-  })
-  await setProblem($, null)
-  return { ...board, tasks: withOld(board.tasks, (await loadOld($)).tasks ?? [], board.deleted) }
+  for (let n = 1; n <= TRIES; n++) {
+    const board = await readVersion($, FILE).catch(async err => {
+      if (err instanceof Unusable) await setProblem($, err.message)
+      throw err
+    })
+    await setProblem($, null)
+    const filed = await loadOld($)
+    if ((await $.fs.stat(FILE)).version === board.version) return { ...board, tasks: withOld(board.tasks, filed.tasks ?? [], board.gone), own: new Set(board.tasks), old: filed }
+  }
+  throw new Error('other sessions keep changing the board')
 }
 
-/** Whether their own file holds this task, as it is. */
-const isFiled = (t: BoardTask) => JSON.stringify(old?.tasks?.find(o => o.num === t.num)) === JSON.stringify(t)
-
-/** Changes the file of the tasks done long ago: `put` go in, in place of what it has under their number, and `drop` go out. Whether it holds that now. */
-async function changeOld($: EngineInterface, put: readonly BoardTask[], drop: ReadonlySet<number>): Promise<boolean> {
-  const file = oldFile(await boardFile($))
-  for (let n = 1; n <= TRIES; n++) {
-    const { tasks, version } = await loadOld($)
-    if (!tasks) return false
-    const fresh = put.filter(t => !isFiled(t))
-    if (!fresh.length && !tasks.some(t => drop.has(t.num))) return true
-    const next = [...tasks.filter(t => !drop.has(t.num) && !fresh.some(f => f.num === t.num)), ...fresh]
-    const written = await $.fs.write(file, serialize(next), { ifVersion: version })
-    if (written.isSet) return true // read again at the next load
-    old = null
-    await $.clock.sleep(Math.random() * AGAIN_MS)
-  }
-  return false
+/** Copies tasks done long ago to their own file, as the board has them. `false` when another session wrote there since `board` was read: then it is out of date. */
+async function file($: EngineInterface, { old: { version, tasks } }: Board, aged: readonly BoardTask[]): Promise<boolean> {
+  const nums = new Set(aged.map(t => t.num)), next = [...(tasks ?? []).filter(t => !nums.has(t.num)), ...aged]
+  return (await $.fs.write(oldFile(await boardFile($)), serialize(next), { ifVersion: version })).isSet
 }
 
 async function readFile($: EngineInterface): Promise<BoardTask[]> {
@@ -273,24 +267,30 @@ async function show($: EngineInterface, next: BoardTask[], deleted: BoardDeleted
 /** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time.
  *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once.
  *  `last`: the last number the board gave. `deleted`: what Undo can bring back; whatever `fn` leaves out joins it.
- *  Tasks done long ago go to their own file before they leave the board's, and leave that one after they are back: stopped in between, a task stands in both, never in none. */
+ *  A task done long ago is copied to its own file first and leaves the board's with this change. That file is only added to, and only with what the board holds: stopped at any point, no task is lost. */
 function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number, deleted: BoardDeleted[]) => BoardTask[]): Promise<BoardTask[]> {
   const run = writing.then(async () => {
     const FILE = await boardFile($)
     for (let n = 1; n <= TRIES; n++) {
       if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS) // several at once: not all in step again
-      const { tasks, last, deleted, version } = await load($)
+      const board = await load($), { tasks, last, deleted, own } = board
       const next = fn(tasks, last, deleted)
       const now = await $.clock.now()
       const kept = trash(tasks, next, deleted, now)
-      const aged = next.filter(t => isOld(t, now))
-      const isMoved = await changeOld($, aged, new Set()).catch(() => false)
-      const stay = next.filter(t => !isOld(t, now) || !(isMoved || isFiled(t))) // what could not be moved stays on the board
-      const written = await $.fs.write(FILE, serialize(stay, Math.max(last, ...next.map(t => t.num)), kept), { ifVersion: version })
+      const aged = board.old.tasks ? next.filter(t => own.has(t) && isOld(t, now)) : [] // one that this change edits goes with the next
+      const isFiled = (t: BoardTask) => JSON.stringify(board.old.tasks?.find(o => o.num === t.num)) === JSON.stringify(t)
+      const fresh = aged.filter(t => !isFiled(t))
+      isStuck = false
+      if (fresh.length) {
+        const isSet = await file($, board, fresh).catch(() => null)
+        if (isSet === false) continue
+        isStuck = isSet === null
+      }
+      const leaves = new Set(isStuck ? aged.filter(isFiled) : aged), nums = new Set(next.map(t => t.num))
+      const stay = next.filter(t => !leaves.has(t) && (own.has(t) || !tasks.includes(t))) // without those that stand in the other file as they are
+      const gone = [...new Set([...board.gone, ...tasks.map(t => t.num)])].filter(num => !nums.has(num))
+      const written = await $.fs.write(FILE, serialize(stay, Math.max(last, ...nums), kept, gone), { ifVersion: board.version })
       if (!written.isSet) continue
-      // only what this change reopened or deleted: another session may be moving the rest right now
-      const left = tasks.filter(t => !next.includes(t) && !aged.some(a => a.num === t.num)).map(t => t.num)
-      if (left.length) await changeOld($, [], new Set(left)).catch(() => false) // it is saved; what stays behind doesn't count
       shownVersion = written.version
       await show($, next, kept)
       return next
@@ -314,7 +314,7 @@ export async function undo($: EngineInterface, num: number) {
 
 async function poll($: EngineInterface) {
   try {
-    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem) return // a backup put back has its old version
+    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem && (!old || old.tasks)) return // a backup put back has its old version
     const { tasks, deleted, version } = await load($)
     shownVersion = version
     await show($, tasks, deleted)
@@ -653,7 +653,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {trouble && <Text color="warning" wrap="wrap">Can't use the board file {place?.board ?? ''}. {trouble} It is left as it is, and nothing here can change. Put the file right, and the pane goes on by itself.</Text>}
-        {old && !old.tasks && <Text color="warning" wrap="wrap">Can't read {oldFile(place?.board ?? '')}, so the tasks done over a month ago are missing here. It is left as it is.</Text>}
+        {old && !old.tasks && <Text color="warning" wrap="wrap">Can't read {oldFile(place?.board ?? '')}, so tasks done over a month ago are missing here. It is left as it is.</Text>}
+        {isStuck && <Text color="warning" wrap="wrap">Can't write {oldFile(place?.board ?? '')}, so tasks done over a month ago stay in the board's own file.</Text>}
         <Box flexDirection="column">
           <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
             {names.length > 1 ? (

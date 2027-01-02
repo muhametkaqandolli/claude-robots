@@ -13,6 +13,7 @@ import { runsOutAt } from '../lib/forecast.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
 import { homeProject, lane, parseBoard } from '../../hooks/board.ts';
+import { robotPicture, STYLE } from '../../shared/robot.mjs';
 import { resolvePath, titleOf } from '../../shared/rules.mjs';
 import { startCommand } from '../../hooks/system.ts';
 import { Crew, fits, goOnPrompt, nowOf, taskPrompt } from '../lib/crew.mjs';
@@ -357,7 +358,7 @@ test('reports: wrong ones are refused, old ones expire, the newest limits win un
   assert.deepEqual(r.limits(NOW + 2 * HOUR), { five: null, week: { ...week, runsOutAt: null } });
 });
 
-test('the mod can report and open, a website cannot, and robots come as pictures', async (t) => {
+test('the mod can report and open, a website cannot', async (t) => {
   const { dir } = await setup({ 'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\x', startedAt: NOW, status: 'busy', hostSessionId: 'local_1' }) }, t);
   const opened = [], played = [];
   const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', openInApp: (l) => opened.push(l), play: (k) => played.push(k), settingsFile: path.join(dir, 'settings.json'), crewFile: path.join(dir, 'crew.json') });
@@ -380,10 +381,19 @@ test('the mod can report and open, a website cannot, and robots come as pictures
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'settings.json'), 'utf8')), { sound: true });
   assert.equal((await fetch(`${base}/api/open?id=app`, { method: 'POST', headers: mod })).status, 204);
   assert.deepEqual(opened, ['claude://claude.ai/epitaxy/local_1']);
-  const svg = await fetch(`${base}/robot.svg?state=needs&project=bakery`);
-  assert.equal(svg.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
-  assert.match(await svg.text(), /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" .*<style>/);
-  assert.equal((await fetch(`${base}/robot.svg?state=${encodeURIComponent('"><script>')}`)).status, 400);
+  assert.equal((await fetch(`${base}/robot.svg?state=needs`)).status, 404, 'each mod draws its own');
+  const file = async (name) => { const r = await fetch(`${base}/${name}`); return [r.status, r.headers.get('content-type'), await r.text()]; };
+  assert.deepEqual(await file('robot.css'), [200, 'text/css; charset=utf-8', STYLE]);
+  assert.deepEqual(await file('robot.js'), [200, 'text/javascript; charset=utf-8', await fs.readFile(new URL('../../shared/robot.mjs', import.meta.url), 'utf8')]);
+});
+
+test('a robot is a picture of its own in each state, and its name only picks the colour', () => {
+  for (const state of ['working', 'needs', 'done', 'failed', 'resting']) {
+    const svg = robotPicture(state, '"><script>');
+    assert.match(svg, new RegExp(`^<svg xmlns="http://www\\.w3\\.org/2000/svg" width="200" height="180" class="robot ${state}"[^>]*><style>[^<]+</style>`));
+    assert.doesNotMatch(svg, /script|undefined|NaN/);
+  }
+  assert.notEqual(robotPicture('done', 'bakery'), robotPicture('done', 'web-shop'));
 });
 
 test('the sound switch changes the sound and no other setting', async (t) => {

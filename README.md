@@ -40,6 +40,7 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 - `hooks/`: the mod. `robots.tsx` and `tasks.tsx` are the two panes, `register.tsx` joins them, `place.ts` finds the folders, `system.ts` holds what Windows and macOS do differently (for the server: `server/lib/system.mjs`).
 - `server/`: reads Claude Code's logs and answers the pane and the page. No dependencies. `server.mjs` decides who may ask and holds the table of routes, `lib/answers.mjs` has one function for each route, `lib/robots.mjs` puts the robots, their tasks and their queues together.
 - `shared/rules.mjs`: what the mod and the server both go by: how the board's file and the settings are read, names, titles, the order of tasks, and which repo a worktree belongs to.
+- `shared/robot.mjs`: the robots, drawn by the mod for the pane and by the page for itself.
 - `skills/review-project`: what the Review button asks for.
 - Your names, given tasks and board are in `~/.claude/robots`, never in here.
 

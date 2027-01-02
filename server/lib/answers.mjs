@@ -9,11 +9,11 @@ import { finish, newQueue, outcome as queueOutcome, runAnyway, tightLimit, waiti
 import { stats as statsOf } from './stats.mjs';
 import { isOwnPath } from './system.mjs';
 import { isNewer } from './version.mjs';
-import { robotFile, STATES } from '../public/robot.js';
+import { STYLE } from '../../shared/robot.mjs';
 import { BRIEF_MAX, REVIEWS } from '../../shared/rules.mjs';
 
 const ANGLES = REVIEWS.map(([angle]) => angle);
-const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['robot.js', 'text/javascript'], '/robot.css': ['robot.css', 'text/css'], '/style.css': ['style.css', 'text/css'] };
+const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['../../shared/robot.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const SKILL = path.join(PUBLIC, '..', '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
 const RESERVED = /^(con|prn|aux|nul|(com|lpt)\d)$/; // on a Mac too: the project may come to a Windows computer later
@@ -197,15 +197,9 @@ export async function stats({ logs }, { send, url }) {
   return send(200, 'application/json', JSON.stringify(statsOf(logs, { days })));
 }
 
-/** One robot as a drawing. */
-export async function drawing(server, { send, url }) {
-  const state = url.searchParams.get('state');
-  if (!STATES.includes(state)) return send(400, 'text/plain', `state must be one of ${STATES.join(', ')}`);
-  return send(200, 'image/svg+xml', robotFile(state, url.searchParams.get('project') || '', await fs.readFile(path.join(PUBLIC, 'robot.css'), 'utf8')));
-}
-
 /** The dashboard page and its files. */
 export async function page(server, { send, url }) {
+  if (url.pathname === '/robot.css') return send(200, 'text/css', STYLE);
   const file = PAGE[url.pathname];
   if (!file) return send(404, 'text/plain', 'Not found');
   return send(200, file[1], await fs.readFile(path.join(PUBLIC, file[0])));

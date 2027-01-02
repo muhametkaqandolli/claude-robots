@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { robotPicture } from '../shared/robot.mjs'
 import { proof } from './proof'
 
 const PANE = { plugin: 'robots', component: 'Pane', requestId: 'robots', props: { title: 'Robots', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
@@ -128,7 +129,6 @@ function world(on: any, isUp = () => true, alerts: () => any[] = () => [], promp
     if (e.url.endsWith('/api/hello')) return reply('')
     if (e.url.endsWith('/api/page')) return reply('cd'.repeat(32))
     if (e.url.endsWith('/api/report')) { sent.reports.push(JSON.parse(e.init.body)); return reply(JSON.stringify({ ...whole(patch(VIEW)), limits: { ...VIEW.limits, five: { ...VIEW.limits.five, pct } }, tight: pct >= 80 ? { name: '5-hour', ...VIEW.limits.five, pct } : null, alerts: alerts(), prompt: prompt(), promptId: sent.promptId })) }
-    if (e.url.includes('/robot.svg')) return reply('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="180"></svg>')
     if (/\/api\/(name|assign|start|new|queue|outcome|project|review|gone)$/.test(e.url)) sent.decided.push([e.url.split('/').pop(), JSON.parse(e.init.body)])
     if (e.url.endsWith('/api/quit')) {
       sent.decided.push(['quit', JSON.parse(e.init.body)])
@@ -207,6 +207,9 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await mount($, { ...PANE, surface })
     await clock.advance(3000)
+    const robots = (await ui.findAll({ type: 'Svg' })).filter((x: any) => /^Robot: /.test(x.props.alt)) // with the first answer, and no call for it
+    if (surface === 'desktop') expect(robots.map((x: any) => x.props.source)).toContain(robotPicture('needs', 'bakery'))
+    expect(sent.asked.filter((to: string) => to.startsWith('/robot'))).toEqual([])
     await clock.advance(3000)
     expect(await ui.see({ type: 'Text', text: /^bakery/ })).toBeDefined()
     expect(await ui.see({ type: 'Text', text: 'Needs your OK: Push the branch' })).toBeDefined()
@@ -224,7 +227,6 @@ test('the pane shows every session, and a press opens that one', async ($, on) =
     await ui.press({ key: 'sound' })
     expect([sent.toasts.pop(), sent.opened.pop()]).toEqual(["Can't read settings.json", 'http://127.0.0.1:4600/api/sound'])
     sent.refuse = false
-    if (surface === 'desktop') expect(await ui.see({ type: 'Svg' })).toBeDefined()
     expect(await ui.find({ key: 's:term', type: 'Button' })).toBeUndefined() // a terminal session has no link
     expect(await ui.find({ key: 's:me', type: 'Button' })).toBeUndefined()
     await ui.press({ key: 's:other' })

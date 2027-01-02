@@ -52,6 +52,7 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 
 - Click a robot to open its session in the Claude app. A session in a terminal has no such link.
 - "Written by Claude" is output tokens. "All, with cache" adds input and cache, which is mostly the same text read again.
+- What it read is remembered in `~/.claude/robots/read-logs.jsonl`, so that the next start reads only the logs that changed and those of running sessions: ids, times, token counts and the names of models, projects, tools, skills, commands and hook scripts, never what a command or message says. After an update of the mod all are read once more. The file can be deleted at any time.
 - Claude Code logs only some hook runs, so the hook counts are too low.
 - The log format is Claude Code's own and can change. Then fix `server/lib/logs.mjs` or `server/lib/live.mjs`.
 

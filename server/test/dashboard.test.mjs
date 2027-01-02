@@ -156,6 +156,52 @@ test('a log or a folder of logs this account may not read is skipped, the rest i
   assert.deepEqual([...logs.messages.keys()].sort(), ['m1', 'm2', 'm3', 'm4', 'm5']);
 });
 
+test('the next start reads only the logs that changed, and counts the same', async (t) => {
+  const secret = 'hunter2', line = (id, out, more) => answer(id, NOW, { out, ...more }) + '\n', task = (id) => use(id, 'mcp__robots__task_update', { id: '7', status: 'doing' });
+  const plan = use('p1', 'mcp__ccd_turn__update_plan', { items: [{ content: `Plan ${secret}`, status: 'in_progress' }] });
+  const { dir } = await setup({
+    'projects/p/same.jsonl': line('m1', 1, { content: [use('t1', 'Bash', { command: secret, description: `Say ${secret}` }), use('t2', 'Skill', { skill: 'deliver' }), task('t3')] }) + command('compact', NOW, 'c1') + '\n'
+      + JSON.stringify({ type: 'user', uuid: 'x', timestamp: iso(NOW), message: { content: `text ${secret}` } }) + '\n' + JSON.stringify({ type: 'attachment', uuid: 'h1', timestamp: iso(NOW), attachment: { type: 'hook_success', command: `KEY=${secret} node guard.mjs ${secret}` } }) + '\n',
+    'projects/p/copy.jsonl': line('m1', 1) + line('m2', 2), 'projects/p/grows.jsonl': line('m3', 4), 'projects/p/gone.jsonl': line('m4', 8) + line('m1', 1),
+    'projects/p/run.jsonl': line('m5', 16, { content: [plan, use('t4', 'Read', { file_path: `C:/${secret}.txt` })] }),
+  }, t);
+  const at = (name) => path.join(dir, 'projects/p', name), memory = path.join(dir, 'robots/read-logs.jsonl'), errors = t.mock.method(console, 'error', () => {});
+  const start = async (more = {}, first = null) => { const logs = new Logs({ root: path.join(dir, 'projects'), projectsDir: 'C:/projects', memory, version: '1', rememberBytes: 1, ...more }); await logs.scan(NOW, first); return logs; };
+  const sums = (logs) => { const { ready, totals, models, projects, top, daily } = stats(logs, { now: NOW }); return { ready, totals, models, projects, top, daily, picked: [...logs.picked].map(([n, p]) => [n, p.t, p.session]) }; };
+  const out = (logs) => stats(logs, { now: NOW }).totals.today.output;
+
+  await start({ rememberBytes: 1e6 }); await assert.rejects(fs.stat(memory), { code: 'ENOENT' }, 'so little is not worth it');
+  const before = sums(await start());
+  assert.deepEqual([before.totals.today.output, before.picked], [31, [[7, NOW, 'same']]]);
+  const kept = await fs.readFile(memory, 'utf8');
+  assert.doesNotMatch(kept, new RegExp(secret), 'no command, message, plan or file name');
+  const { size, mtime, atime } = await fs.stat(at('same.jsonl')); // the same from outside: who reads it finds nothing
+  const real = await fs.readFile(at('same.jsonl'));
+  await fs.writeFile(at('same.jsonl'), 'x'.repeat(size)); await fs.utimes(at('same.jsonl'), atime, mtime);
+  const { mtimeMs } = await fs.stat(at('same.jsonl'));
+  await fs.writeFile(memory, kept.split('\n').map((l) => { if (!l.includes('same.jsonl')) return l; return JSON.stringify({ ...JSON.parse(l), mtime: mtimeMs }); }).join('\n')); // utimes keeps no fractions of a millisecond
+  assert.deepEqual(sums(await start()), before, 'taken over unread');
+
+  await fs.appendFile(at('grows.jsonl'), line('m6', 32)); await fs.rm(at('gone.jsonl')); await fs.writeFile(at('new.jsonl'), line('m7', 64));
+  const next = await start({}, ['run']);
+  assert.equal(out(next), 1 + 2 + 4 + 16 + 32 + 64, 'what the removed log alone held is gone');
+  const of = (logs, name) => logs.files.get(at(name)).live;
+  assert.deepEqual([of(next, 'run.jsonl').steps.now?.name, of(next, 'run.jsonl').pending.size], [`Plan ${secret}`, 2], 'a running session is read in full');
+  const later = await start(); assert.equal(of(later, 'run.jsonl').pending.size, 0);
+  await later.scan(NOW + 1, ['run']); assert.deepEqual([of(later, 'run.jsonl').pending.size, out(later)], [2, 119], 'also when it runs only later');
+
+  await fs.writeFile(at('same.jsonl'), real); await start();
+  await fs.writeFile(memory, (await fs.readFile(memory, 'utf8')).replace(/(\["m2",[^\]]*?,false,1,)2,/, '$11002,')); // to see who believes it
+  const read = { rememberBytes: 1e6 }; // and keeps nothing
+  assert.deepEqual([out(await start(read)), out(await start({ ...read, version: '2' })), out(await start({ ...read, projectsDir: 'C:/work' }))], [1119, 119, 119], 'only the same version with the same projects folder');
+  await fs.writeFile(at('copy.jsonl'), line('m8', 128)); assert.equal(out(await start(read)), 119 - 2 + 128, 'written anew: what it held before is gone');
+  await fs.writeFile(at('copy.jsonl'), line('m1', 1) + line('m2', 2));
+  assert.equal(errors.mock.callCount(), 0);
+  for (const odd of ['', '{"version":"1"', 'null', '{"version":"1","projectsDir":"C:/projects"}\n{"name":"x"}', '{"version":"1","projectsDir":"C:/projects"}\n{"messages":[1],"events":[],"picks":[]}']) { await fs.writeFile(memory, odd); assert.equal(out(await start({ rememberBytes: 1e6 })), 119, odd); }
+  assert.equal(errors.mock.callCount(), 5, 'it says so');
+  await fs.rm(memory); await fs.mkdir(memory); assert.equal(out(await start()), 119, 'where nothing can be kept it works too');
+});
+
 test('no logs at all gives an empty page, not an error', async (t) => {
   const { logs } = await setup({}, t);
   const s = stats(logs, { days: 0, now: NOW });

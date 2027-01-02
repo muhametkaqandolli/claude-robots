@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
+import type { BoardDeleted, BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
 import {
   KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
   diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseQuick, pickProject,
-  projects, readBoard, resolvePath, serialize, updateTask,
+  projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask,
 } from './board'
 import type { TaskPatch } from './board'
 import { readPlace } from './place'
@@ -20,6 +20,7 @@ const TRIES = 20
 const AGAIN_MS = 50
 
 const tasksAtom = atom({ plugin: 'robots', key: 'tasks' } as const, [])
+const deletedAtom = atom({ plugin: 'robots', key: 'deleted' } as const, [])
 const problemAtom = atom({ plugin: 'robots', key: 'boardProblem' } as const, null)
 const projectAtom = atom({ plugin: 'robots', key: 'boardProject' } as const, null)
 const homeAtom = atom({ plugin: 'robots', key: 'home' } as const, null)
@@ -118,7 +119,7 @@ const TOOLS = [
   },
   {
     name: 'task_delete',
-    description: 'Removes a task from the board. Only when the user asks, or for a duplicate.',
+    description: 'Removes a task from the board. Only when the user asks, or for a duplicate. The user can undo it in the Tasks or Robots pane for a day.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'The task number, e.g. 12' } }, required: ['id'] },
     isDeferred: false,
   },
@@ -157,7 +158,7 @@ async function setProblem($: EngineInterface, why: string | null) {
 const cannot = (what: 'read' | 'write') => `Could not ${what} the board file ${place?.board ?? ''}.${problem ? ` ${problem} It is left as it is.` : ''}`
 
 /** The board and the version it was read at: asked before reading, so that a write in between counts as newer. */
-async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; version: number }> {
+async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; deleted: BoardDeleted[]; version: number }> {
   const FILE = await boardFile($)
   if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
   for (let n = 1; ; n++) {
@@ -205,11 +206,12 @@ async function choose($: EngineInterface, project: string) {
   kick($)
 }
 
-async function show($: EngineInterface, next: BoardTask[], quiet = false) {
+async function show($: EngineInterface, next: BoardTask[], deleted: BoardDeleted[], quiet = false) {
   const prev = await read($, tasksAtom)
   const now = await $.clock.now()
   const fresh = quiet ? [] : diffEffects(prev, next, now)
   await update($, tasksAtom, () => next)
+  await update($, deletedAtom, () => deleted)
   if (fresh.length) {
     await update($, effectsAtom, list => [...list.filter(x => x.until > now && !fresh.some(f => f.id === x.id)), ...fresh])
     for (const f of fresh) {
@@ -223,18 +225,19 @@ async function show($: EngineInterface, next: BoardTask[], quiet = false) {
 
 /** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time.
  *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once.
- *  `last`: the last number the board gave. */
-function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number) => BoardTask[]): Promise<BoardTask[]> {
+ *  `last`: the last number the board gave. `deleted`: what Undo can bring back; whatever `fn` leaves out joins it. */
+function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number, deleted: BoardDeleted[]) => BoardTask[]): Promise<BoardTask[]> {
   const run = writing.then(async () => {
     const FILE = await boardFile($)
     for (let n = 1; n <= TRIES; n++) {
       if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS) // several at once: not all in step again
-      const { tasks, last, version } = await load($)
-      const next = fn(tasks, last)
-      const written = await $.fs.write(FILE, serialize(next, last), { ifVersion: version })
+      const { tasks, last, deleted, version } = await load($)
+      const next = fn(tasks, last, deleted)
+      const kept = trash(tasks, next, deleted, await $.clock.now())
+      const written = await $.fs.write(FILE, serialize(next, last, kept), { ifVersion: version })
       if (!written.isSet) continue
       shownVersion = written.version
-      await show($, next)
+      await show($, next, kept)
       return next
     }
     throw new Error('other sessions keep changing the board')
@@ -243,17 +246,23 @@ function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number) => Bo
   return run
 }
 
-/** Takes a task off the board for good; the Robots pane uses it too. */
+/** Takes a task off the board; the Robots pane uses it too, as it does `undo`. */
 export async function removeTask($: EngineInterface, num: number) {
   await mutate($, tasks => tasks.filter(t => t.num !== num))
+}
+
+/** Brings a deleted task back. */
+export async function undo($: EngineInterface, num: number) {
+  const isSaved = await change($, (tasks, _, deleted) => restoreTask(tasks, deleted, num))
+  if (isSaved) $.ui.toast((await read($, tasksAtom)).some(t => t.num === num) ? `#${num} is back.` : `#${num} can't be brought back any more.`)
 }
 
 async function poll($: EngineInterface) {
   try {
     if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem) return // a backup put back has its old version
-    const { tasks, version } = await load($)
+    const { tasks, deleted, version } = await load($)
     shownVersion = version
-    await show($, tasks)
+    await show($, tasks, deleted)
   } catch {
     // a half-written or missing file: the next poll tries again
   }
@@ -293,7 +302,7 @@ async function frame($: EngineInterface) {
 }
 
 /** A change made in the pane: whether it was saved. If not, the pane says so. */
-async function change($: EngineInterface, fn: (tasks: BoardTask[], last: number) => BoardTask[]) {
+async function change($: EngineInterface, fn: Parameters<typeof mutate>[1]) {
   try {
     await mutate($, fn)
     return true
@@ -371,7 +380,7 @@ async function remove($: EngineInterface, id: string) {
   }
   await update($, armedAtom, () => null)
   await update($, selectedAtom, () => null)
-  if (await change($, tasks => tasks.filter(t => t.id !== id))) $.ui.toast('Task deleted.')
+  if (await change($, tasks => tasks.filter(t => t.id !== id))) $.ui.toast('Task deleted. Undo is at the top of the pane.')
 }
 
 /** The repo in the projects folder that the folder beside it is a git worktree of. Both ends of git's link have to agree. The same as `repoBeside` in server/lib/logs.mjs. */
@@ -406,9 +415,9 @@ export async function start($: EngineInterface) {
     const root = await $.session.root()
     const home = (await repoBeside($, root, place.projects)) ?? homeProject(root, place.projects) ?? null
     await update($, homeAtom, () => home)
-    const { tasks, version } = await load($)
+    const { tasks, deleted, version } = await load($)
     shownVersion = version
-    await show($, tasks, true)
+    await show($, tasks, deleted, true)
   } catch (err) {
     $.ui.toast(problem ? `robots: ${cannot('read')}` : `robots: could not read the task board: ${String(err)}`)
   }
@@ -489,7 +498,7 @@ export const register: Register = on => {
     const task = findTask(await readFile($), str(e.id) ?? '')
     if (!task) return { deny: `No task ${str(e.id) ?? ''} on the board.` }
     await removeTask($, task.num)
-    return { result: `Removed #${task.num}.` }
+    return { result: `Removed #${task.num}. The user can undo it in the Tasks or Robots pane for a day.` }
   }).catch(() => ({ deny: cannot('write') }))
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -516,6 +525,7 @@ export const register: Register = on => {
     const next = nextUp(tasks)
     const progress = bar(shown, Math.max(10, cols - 2))
     const lanes = filter === 'all' ? STATUSES : [filter]
+    const gone = undoable(await read($, deletedAtom), now).find(d => d.task.project === project || !names.includes(d.task.project))?.task // or its project went with it
 
     const row = (t: BoardTask) => {
       const fx = effects.find(x => x.id === t.id && x.until > now)
@@ -625,6 +635,13 @@ export const register: Register = on => {
             />
           ))}
         </Box>
+
+        {gone && !trouble && (
+          <Box justifyContent="space-between" columnGap={2}>
+            <Text dimColor wrap="truncate-end">Deleted: #{gone.num} {gone.title}{gone.project === project ? '' : ` (${gone.project})`}</Text>
+            <Box flexShrink={0}><Button key={`undo:${gone.num}`} label="Undo" onPress={() => void undo($, gone.num)} /></Box>
+          </Box>
+        )}
 
         {lanes.map(s => {
           const list = lane(tasks, s)

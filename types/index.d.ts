@@ -60,6 +60,9 @@ export type BoardTask = {
   done_on: string | null
 }
 
+/** A task taken off the board, kept for Undo, and when that was. */
+export type BoardDeleted = { task: BoardTask; at: number }
+
 export type BoardEffect = { id: string; kind: 'done' | 'new' | 'moved'; until: number }
 
 declare module 'claude-code' {
@@ -97,6 +100,8 @@ declare module 'claude-code' {
 
       // the task board
       tasks: BoardTask[]
+      /** What Undo can bring back, the latest first. */
+      deleted: BoardDeleted[]
       /** Why the board's file can't be used; null while it can. */
       boardProblem: string | null
       /** The project the pane shows; null until one is picked. */

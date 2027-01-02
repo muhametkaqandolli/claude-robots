@@ -366,6 +366,11 @@ test('a to-do shows its labels and goes off the board only after a second press'
   await ui.press({ key: 'del:2' })
   await ui.press({ key: 'gone:2' })
   expect(JSON.parse(written[2]!).tasks).toEqual([])
+  await ui.press({ key: 'undo:2' }) // the one before is next
+  expect(JSON.parse(written[3]!).tasks).toMatchObject([{ id: 'b', num: 2, note: 'Meanwhile' }])
+  await ui.press({ key: 'undo:1' })
+  expect(JSON.parse(written[4]!).tasks.map((t: any) => t.num)).toEqual([2, 1])
+  expect(await ui.find({ type: 'Text', text: /^Removed: / })).toBeUndefined()
   now = 'working'
   await clock.advance(6000)
   expect(await ui.find({ key: 'del:1' })).toBeUndefined() // not while its robot is on it

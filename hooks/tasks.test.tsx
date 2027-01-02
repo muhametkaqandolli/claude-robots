@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { addTask, parseBoard, serialize, updateTask } from './board'
+import { addTask, parseBoard, readBoard, serialize, updateTask } from './board'
 
 const FILE = 'C:/Users/me/.claude/robots/board.json'
 const SETTINGS = 'C:/Users/me/.claude/robots/settings.json'
@@ -208,7 +208,7 @@ test('the pane shows one project at a time, and a task typed in goes to the one 
 })
 
 test('a session in a new project folder shows that project and files new tasks under it', async ($, on) => {
-  mock.clock(on)
+  const clock = mock.clock(on)
   mock.env(on, { USERPROFILE: 'C:\\Users\\me' })
   const files = new Map([[SETTINGS, '{"projects":"C:/projects"}'], [FILE, serialize(parseBoard(JSON.stringify([
     { id: 'a7', title: 'Export the orders as CSV', status: 'todo', rank: 1000 },
@@ -250,6 +250,28 @@ test('a session in a new project folder shows that project and files new tasks u
   await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(taken + 1) })
   expect(JSON.stringify(await $.tool.call({ tool: 'mcp__robots__task_add', title: 'Right' }))).toContain(`#${taken + 2} `) // not the number of the deleted one
   await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(taken + 2) })
+
+  // what Claude deleted comes back from the pane, one after the other
+  expect(await ui.find({ type: 'Text', text: /^Deleted: #\d+ Right$/ })).toBeDefined()
+  await ui.press({ key: `undo:${taken + 2}` })
+  expect(board().find(t => t.num === taken + 2)).toMatchObject({ title: 'Right', project: 'sudoku', status: 'todo' })
+  expect(await ui.find({ key: 't:right' })).toBeDefined()
+  await ui.press({ key: `undo:${taken + 1}` })
+  expect(board().some(t => t.title === 'Mistake')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^Deleted/ })).toBeUndefined()
+  for (const id of [taken + 1, taken + 2]) await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(id) })
+  const oven = board().find(t => t.id === 'oven-bug')!
+  await $.tool.call({ tool: 'mcp__robots__task_delete', id: String(oven.num) })
+  await ui.press({ key: `undo:${oven.num}` }) // the last of its project, whose tab went with it
+  expect(board().find(t => t.num === oven.num)).toEqual(oven)
+  const before = files.get(FILE)!
+  files.set(FILE, serialize(board().filter(t => t.id !== 'hint-button'), 99, board().filter(t => t.id === 'hint-button').map(task => ({ task, at: readBoard(before).deleted[0]!.at })))) // another session deletes one
+  mtime++
+  await clock.advance(2500)
+  expect(await ui.find({ type: 'Text', text: /^Deleted: #\d+ Hint button$/ })).toBeDefined()
+  files.set(FILE, before)
+  mtime++
+  await clock.advance(2500)
 
   const num = board().find(t => t.id === 'oven-bug')?.num
   await $.tool.call({ tool: 'mcp__robots__task_update', id: String(num), status: 'done', note: 'The fuse was loose' })

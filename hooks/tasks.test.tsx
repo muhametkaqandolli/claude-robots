@@ -499,6 +499,7 @@ test('what another session changed shows in the pane, also after Claude read the
 })
 
 const OLD_FILE = 'C:/Users/me/.claude/robots/board.done.json'
+const OLD_BACKUP = 'C:/Users/me/.claude/robots/board.done.bak.json'
 const LONG_AGO = ['Oven', 'Fridge', 'Sign'].map((title, i) => ({ id: title.toLowerCase(), num: i + 1, title, note: `About the ${title}`, status: 'done', project: 'general', rank: 1000, done_on: '2026-10-01' }))
 const MIXED = serialize(parseBoard(JSON.stringify([...LONG_AGO, { id: 'menu', num: 4, title: 'Menu', status: 'done', rank: 1000, done_on: '2026-12-20' }, { id: 'a7', num: 5, title: 'Orders', status: 'todo', rank: 1000 }])))
 
@@ -511,6 +512,7 @@ async function onDisk($: any, on: any, files: Map<string, string>) {
     looks: (_: string) => {},
     write(file: string, text: string) { files.set(file, text); versions.set(file, (versions.get(file) ?? 0) + 1) },
     nums: (file: string) => (files.has(file) ? readBoard(files.get(file)!).tasks.map(t => t.num).sort() : null),
+    version: (file: string) => versions.get(file) ?? 0,
     title: (file: string, num: number) => readBoard(files.get(file)!).tasks.find(t => t.num === num)?.title,
     call: async (tool: string, more: object = {}) => {
       const said = $.tool.call({ tool: `mcp__robots__${tool}`, ...more }).then(JSON.stringify, String)
@@ -628,6 +630,49 @@ test('no old task or edit is lost when sessions write at once', async ($, on) =>
   }
   await disk.call('task_add', { title: 'Lamp' })
   expect(await disk.call('board', { id: '3' })).toContain('Theirs')
+})
+
+test('an edit taken back stays taken back, also for a session that was held up', async ($, on) => {
+  const files = new Map([[FILE, MIXED]]), disk = await onDisk($, on, files)
+  await disk.call('task_update', { id: '5', status: 'doing' })
+  const calm = files.get(FILE)!, fridge = readBoard(files.get(OLD_FILE)!).tasks.find(t => t.num === 2)!
+  disk.write(FILE, serialize([...parseBoard(calm), fridge])) // nothing new to copy, but it leaves the board: that shows in the other file's version
+  const version = disk.version(OLD_FILE)
+  await disk.call('task_update', { id: '5', status: 'doing' })
+  expect([disk.nums(FILE), disk.version(OLD_FILE)]).toEqual([[4, 5], version + 1])
+
+  disk.write(FILE, serialize([...parseBoard(calm), { ...fridge, priority: 'high' as const }]))
+  disk.before = file => { // another session takes the label off and makes one more change, before this one copies what it read
+    if (file !== OLD_FILE) return
+    disk.before = () => {}
+    disk.write(FILE, serialize([...parseBoard(calm), fridge]))
+    disk.write(OLD_FILE, files.get(OLD_FILE)!)
+    disk.write(FILE, calm)
+  }
+  await disk.call('task_add', { title: 'Shelf' })
+  expect(await disk.call('board', { id: '2' })).not.toContain('high priority')
+})
+
+test('a write to the file of old tasks that breaks off leaves them in its backup', async ($, on) => {
+  const files = new Map([[FILE, MIXED]]), disk = await onDisk($, on, files), ui = await pane($)
+  await disk.call('task_update', { id: '5', status: 'doing' })
+  const good = files.get(OLD_FILE)!, bell = parseBoard(JSON.stringify([{ ...LONG_AGO[0], id: 'bell', num: 6, title: 'Bell' }]))
+  disk.write(FILE, serialize([...parseBoard(files.get(FILE)!), ...bell]))
+  disk.before = file => { if (file === OLD_FILE) { disk.write(OLD_FILE, good.slice(0, 50)); throw new Error('no room') } }
+  await disk.call('task_add', { title: 'Shelf' })
+  expect([disk.nums(FILE), disk.nums(OLD_BACKUP)]).toEqual([[4, 5, 6, 7], [1, 2, 3]])
+  await disk.clock.advance(6000)
+  expect(await ui.find({ type: 'Text', text: /Can't read .*board\.done\.json.*board\.done\.bak\.json/ })).toBeDefined()
+
+  disk.before = file => { if (file === OLD_BACKUP) throw new Error('no room') } // without a backup it is not touched
+  disk.write(OLD_FILE, files.get(OLD_BACKUP)!)
+  const before = files.get(OLD_FILE)
+  await disk.call('task_add', { title: 'Door' })
+  expect([disk.nums(FILE), files.get(OLD_FILE)]).toEqual([[4, 5, 6, 7, 8], before])
+  disk.before = () => {}
+  await disk.call('task_add', { title: 'Lamp' })
+  expect([disk.nums(FILE), disk.nums(OLD_FILE)]).toEqual([[4, 5, 7, 8, 9], [1, 2, 3, 6]])
+  await ui.unmount()
 })
 
 test('a session that stops between the two files, or can not write the second, loses nothing', async ($, on) => {

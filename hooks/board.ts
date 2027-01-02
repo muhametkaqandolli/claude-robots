@@ -165,6 +165,9 @@ export const isOld = (t: BoardTask, now: number) => t.status === 'done' && !!t.d
 /** The file for those, beside the board's. */
 export const oldFile = (board: string) => `${board.replace(/\.json$/i, '')}.done.json`
 
+/** What that file held before its last change: a write that breaks off can leave it cut short, and its tasks stand nowhere else. */
+export const oldBackup = (board: string) => oldFile(board).replace(/\.json$/, '.bak.json')
+
 /** Both files as one board. Nothing ever leaves the file of old tasks, so the board's own says what counts: its tasks, and which are `gone`. */
 export function withOld(tasks: readonly BoardTask[], old: readonly BoardTask[], gone: readonly number[]): BoardTask[] {
   const nums = new Set([...gone, ...tasks.map(t => t.num)]), ids = new Set(tasks.map(t => t.id))

@@ -4,7 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { BoardDeleted, BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
 import {
   KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeOthers, describeProjects, describeTask,
-  diffEffects, findTask, fmtDay, homeProject, inProject, isOld, isTooLong, labels, lane, nextUp, oldFile, oneLine, parseQuick, pickProject,
+  diffEffects, findTask, fmtDay, homeProject, inProject, isOld, isTooLong, labels, lane, nextUp, oldBackup, oldFile, oneLine, parseQuick, pickProject,
   projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask, withOld,
 } from './board'
 import type { TaskPatch } from './board'
@@ -204,6 +204,7 @@ async function load($: EngineInterface): Promise<Board> {
   const FILE = await boardFile($)
   if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
   for (let n = 1; n <= TRIES; n++) {
+    if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS)
     const board = await readVersion($, FILE).catch(async err => {
       if (err instanceof Unusable) await setProblem($, err.message)
       throw err
@@ -217,8 +218,10 @@ async function load($: EngineInterface): Promise<Board> {
 
 /** Copies tasks done long ago to their own file, as the board has them. `false` when another session wrote there since `board` was read: then it is out of date. */
 async function file($: EngineInterface, { old: { version, tasks } }: Board, aged: readonly BoardTask[]): Promise<boolean> {
+  const FILE = await boardFile($)
   const nums = new Set(aged.map(t => t.num)), next = [...(tasks ?? []).filter(t => !nums.has(t.num)), ...aged]
-  return (await $.fs.write(oldFile(await boardFile($)), serialize(next), { ifVersion: version })).isSet
+  if (tasks?.length) await $.fs.write(oldBackup(FILE), serialize(tasks))
+  return (await $.fs.write(oldFile(FILE), serialize(next), { ifVersion: version })).isSet
 }
 
 async function readFile($: EngineInterface): Promise<BoardTask[]> {
@@ -278,15 +281,13 @@ function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number, delet
       const now = await $.clock.now()
       const kept = trash(tasks, next, deleted, now)
       const aged = board.old.tasks ? next.filter(t => own.has(t) && isOld(t, now)) : [] // one that this change edits goes with the next
-      const isFiled = (t: BoardTask) => JSON.stringify(board.old.tasks?.find(o => o.num === t.num)) === JSON.stringify(t)
-      const fresh = aged.filter(t => !isFiled(t))
       isStuck = false
-      if (fresh.length) {
-        const isSet = await file($, board, fresh).catch(() => null)
+      if (aged.length) { // also when they stand there as they are: a session that read both files before has to notice
+        const isSet = await file($, board, aged).catch(() => null)
         if (isSet === false) continue
         isStuck = isSet === null
       }
-      const leaves = new Set(isStuck ? aged.filter(isFiled) : aged), nums = new Set(next.map(t => t.num))
+      const leaves = new Set(isStuck ? [] : aged), nums = new Set(next.map(t => t.num))
       const stay = next.filter(t => !leaves.has(t) && (own.has(t) || !tasks.includes(t))) // without those that stand in the other file as they are
       const gone = [...new Set([...board.gone, ...tasks.map(t => t.num)])].filter(num => !nums.has(num))
       const written = await $.fs.write(FILE, serialize(stay, Math.max(last, ...nums), kept, gone), { ifVersion: board.version })
@@ -314,7 +315,7 @@ export async function undo($: EngineInterface, num: number) {
 
 async function poll($: EngineInterface) {
   try {
-    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem && (!old || old.tasks)) return // a backup put back has its old version
+    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem && !isStuck && (!old || old.tasks)) return // a backup put back has its old version
     const { tasks, deleted, version } = await load($)
     shownVersion = version
     await show($, tasks, deleted)
@@ -653,8 +654,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {trouble && <Text color="warning" wrap="wrap">Can't use the board file {place?.board ?? ''}. {trouble} It is left as it is, and nothing here can change. Put the file right, and the pane goes on by itself.</Text>}
-        {old && !old.tasks && <Text color="warning" wrap="wrap">Can't read {oldFile(place?.board ?? '')}, so tasks done over a month ago are missing here. It is left as it is.</Text>}
-        {isStuck && <Text color="warning" wrap="wrap">Can't write {oldFile(place?.board ?? '')}, so tasks done over a month ago stay in the board's own file.</Text>}
+        {old && !old.tasks && <Text color="warning" wrap="wrap">Can't read {oldFile(place?.board ?? '')}, so tasks done over a month ago are missing here. It is left as it is. What it held before its last change is in {oldBackup(place?.board ?? '')}.</Text>}
+        {isStuck && old?.tasks && <Text color="warning" wrap="wrap">Can't write {oldFile(place?.board ?? '')}, so tasks done over a month ago stay in the board's own file.</Text>}
         <Box flexDirection="column">
           <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
             {names.length > 1 ? (

@@ -24,7 +24,7 @@ const SCAN_MS = 2000;
 /** Every route and who answers it. A test reads the names here, and asks each one without the key. */
 const POST = { '/api/report': answers.report, '/api/quit': answers.quit, '/api/name': answers.name, '/api/assign': answers.assign, '/api/start': answers.start, '/api/gone': answers.gone, '/api/review': answers.review,
   '/api/queue': answers.queue, '/api/outcome': answers.outcome, '/api/new': answers.newIn, '/api/project': answers.project, '/api/sound': answers.sound, '/api/open': answers.open };
-const GET = { '/api/hello': answers.hello, '/api/page': answers.pageKey, '/api/live': answers.liveNow, '/api/stats': answers.stats, '/robot.svg': answers.drawing };
+const GET = { '/api/hello': answers.hello, '/api/page': answers.pageKey, '/api/live': answers.liveNow, '/api/stats': answers.stats };
 
 /** The body of a small request; null when it is too long. */
 async function bodyOf(req) {
@@ -52,7 +52,7 @@ async function handle(server, req, res) {
     if (req.method === 'POST') body = await bodyOf(req);
     if (body === null) return send(413, 'text/plain', 'Too long.');
     who = server.guard.who(req, body);
-    if (who) server.lastAsked = Date.now();
+    if (who && !req.headers['x-robots-hidden']) server.lastAsked = Date.now(); // a page in a hidden tab keeps no server running
     // Every route that tells or does something is only for this account's own mod, and some for its dashboard page.
     const forPage = url.pathname === '/api/open' ? req.headers.origin === `http://${req.headers.host}` : req.method === 'GET';
     if ((req.method === 'POST' || url.pathname.startsWith('/api/')) && who !== 'mod' && !(who === 'page' && forPage)) return send(403, 'text/plain', 'Only from the robots mod or its dashboard page.');
@@ -67,7 +67,7 @@ async function handle(server, req, res) {
 }
 
 /** Looks at the logs every 2 seconds, moves the queues on and says what is new, until the server closes. */
-function watchLogs(web, { alerts, claudeDir, crew, loaded, logs, play, plugins, reports, robots, settings }) {
+function watchLogs(web, scanMs, { alerts, claudeDir, crew, loaded, logs, play, plugins, reports, robots, settings }) {
   const sessionsDir = path.join(claudeDir, 'sessions');
   let timer;
   const watch = async () => {
@@ -79,14 +79,14 @@ function watchLogs(web, { alerts, claudeDir, crew, loaded, logs, play, plugins, 
     const fresh = [...await robots.runQueues(sessions), ...alerts.watch(sessions), ...alerts.watchLimits(reports.limits())];
     if (settings.sound && fresh.length) play((fresh.find((a) => a.kind !== 'done') ?? fresh[0]).kind);
   };
-  const loop = async () => { let wait = SCAN_MS; try { await loaded; await logs.scan(Date.now(), (await openSessions(sessionsDir)).map((s) => s.sessionId)); await watch(); if (!logs.ready) wait = 0; } catch (e) { console.error('Reading the logs failed:', e.message); } if (web.listening) timer = setTimeout(loop, wait); }; // closed meanwhile: it ends
+  const loop = async () => { let wait = scanMs; try { await loaded; await logs.scan(Date.now(), (await openSessions(sessionsDir)).map((s) => s.sessionId)); await watch(); if (!logs.ready) wait = 0; } catch (e) { console.error('Reading the logs failed:', e.message); } if (web.listening) timer = setTimeout(loop, wait); }; // closed meanwhile: it ends
   web.on('listening', loop);
   web.on('close', () => clearTimeout(timer));
 }
 
-/** `key`: what readKey() gives. `quit`: ends this server for a newer one; without it nobody can. */
-export function createServer({ key: secret, version = VERSION, quit = null, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
-  const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir, memory: path.join(claudeDir, 'robots', 'read-logs.jsonl'), version });
+/** `scanMs`: how often it looks at the logs; a test has no time to wait. `key`: what readKey() gives. `quit`: ends this server for a newer one; without it nobody can. */
+export function createServer({ key: secret, version = VERSION, scanMs = SCAN_MS, quit = null, claudeDir, projectsDir, board = path.join(claudeDir, 'robots', 'board.json'), prs = new Prs(), openInApp = openLink, play = playSound, settingsFile = path.join(claudeDir, 'robots', 'settings.json'), crewFile = path.join(claudeDir, 'robots', 'crew.json') }) {
+  const logs = new Logs({ root: path.join(claudeDir, 'projects'), projectsDir, memory: path.join(claudeDir, 'robots', 'read-logs.jsonl') });
   const reports = new Reports(), alerts = new Alerts(), plugins = new Plugins(claudeDir), guard = new Guard(secret);
   const crew = new Crew({ file: crewFile, board });
   const robots = robotsView({ claudeDir, projectsDir, logs, reports, prs, crew, plugins, alerts });
@@ -97,7 +97,7 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
     today: { at: 0 }, lastAsked: Date.now(), answering: 0 }; // answers on their way that hold a prompt
   const web = http.createServer((req, res) => handle(server, req, res));
   web.on('listening', () => guard.opens());
-  watchLogs(web, server);
+  watchLogs(web, scanMs, server);
   return { server: web, logs, page: guard.page, idleFor: () => Date.now() - server.lastAsked };
 }
 

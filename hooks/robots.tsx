@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, Register, RenderChildren, SessionRateLimit } from 'claude-code'
 
+import { robotPicture } from '../shared/robot.mjs'
+import { BRIEF_MAX, REVIEWS } from '../shared/rules.mjs'
 import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from './art'
 import { readPlace } from './place'
 import { proof } from './proof'
@@ -24,7 +26,6 @@ const NO_NODE = 'Could not start the dashboard server. It needs Node 20 or newer
 
 const viewAtom = atom({ plugin: 'robots', key: 'view' } as const, null)
 const problemAtom = atom({ plugin: 'robots', key: 'problem' } as const, null)
-const artAtom = atom({ plugin: 'robots', key: 'art' } as const, {})
 const meAtom = atom({ plugin: 'robots', key: 'me' } as const, '')
 const namingAtom = atom({ plugin: 'robots', key: 'naming' } as const, null)
 const projectAtom = atom({ plugin: 'robots', key: 'project' } as const, null)
@@ -47,7 +48,6 @@ const COLOR: Record<RobotState, string> = { working: 'suggestion', needs: 'warni
 const TONE: Record<RobotPr['tone'], string> = { good: 'success', busy: 'suggestion', warning: 'warning', critical: 'error', quiet: 'inactive' }
 
 /** What a Review can look for, as the server and the skill review-project know it. */
-const REVIEWS = [['bugs security tests', 'Bugs & security'], ['speed simpler', 'Speed & simpler code'], ['design features', 'Design & features'], ['everything', 'Everything']] as const
 
 /** A to-do its robot is on right now. */
 const LIVE: RobotTask['now'][] = ['sent', 'working', 'needs']
@@ -70,7 +70,6 @@ const QUEUE = {
   },
 }
 
-const BRIEF_MAX = 4000 // the same as in server/lib/answers.mjs
 const PROJECT_TOOL = 'mcp__robots__new_project'
 const PROJECT = {
   name: 'new_project',
@@ -97,6 +96,7 @@ let version: string | null = null // the one this session loaded
 let replacedAt = -Infinity
 let lastAlert: number | null = null
 let asking = false
+let has: string | undefined // which view this session got last, as the server names it
 let background = true // the setting, read when the session starts
 let isMac = false
 let elsewhere = false // neither Windows nor macOS: the server can't be started
@@ -104,7 +104,6 @@ let again = false
 let hidden = false // as far as the last look
 let ticks = HIDDEN_TICKS // since the last report
 const looked = new Map<string, number>() // when the app was last asked about a sleeping session
-const fetching = new Set<string>()
 
 /** Whether this call is the one that waited: the permission event has no call id, so its input decides. */
 const isCall = (w: Wait, call: Record<string, unknown>) =>
@@ -207,13 +206,14 @@ async function report($: EngineInterface) {
   try {
     const session = await $.session.id()
     const context = (await $.session.usage()).context.percent ?? null // read each time: a /clear empties it
-    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version, took: await read($, tookAtom) }, { timeoutMs: 5000 })
+    const { ok, status, text } = await post($, 'report', { session, waiting: waits.map(w => w.tool), limits, context, loadedAt: await read($, loadedAtom), version, took: await read($, tookAtom), has }, { timeoutMs: 5000 })
     if (!ok) {
       await update($, problemAtom, () => `The dashboard server answered ${status}. It may be an older version: restart it.`)
       return
     }
-    const got = JSON.parse(text) as RobotView & { alerts: RobotAlert[]; prompt: string | null; promptId?: string | null; outdated?: boolean }
-    const view: RobotView = {
+    const got = JSON.parse(text) as RobotView & { id?: string; same?: boolean; alerts: RobotAlert[]; prompt: string | null; promptId?: string | null; outdated?: boolean }
+    const before = await read($, viewAtom)
+    const view: RobotView = got.same && before ? before : {
       sessions: got.sessions.map(({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch }) => ({ id, key, name, asleep, helpers, reload, context, queue, title, project, home, state, waits, doing, link, step, pr, branch })), // not the rest, such as times, which would draw the pane anew each time
       tasks: got.tasks,
       folders: got.folders,
@@ -234,15 +234,11 @@ async function report($: EngineInterface) {
       }
       void $.prompt.submit({ text: got.prompt })
     }
-    const before = await read($, viewAtom)
     if (JSON.stringify(before) !== JSON.stringify(view)) await update($, viewAtom, () => view) // else nothing is redrawn
+    has = got.id // only now: what it names is kept
     if ((await read($, problemAtom)) !== null) await update($, problemAtom, () => null)
     if ((await read($, meAtom)) !== session) await update($, meAtom, () => session)
     if (seen) for (const s of view.sessions) if (s.asleep) void stillThere($, s.key)
-    if (seen) for (const s of view.sessions) {
-      await draw($, artOf(s))
-      for (const h of s.helpers) await draw($, { state: 'working', of: h.type })
-    }
     if (seen && got.outdated) await replaceServer($) // only where the pane is drawn, as only there a server is started
   } catch (err) {
     if (err instanceof NotOurs) await update($, problemAtom, () => err.message)
@@ -280,25 +276,10 @@ async function stillThere($: EngineInterface, key: string) {
   }
 }
 
-type Art = { state: RobotState; of: string }
 const called = (s: RobotSession) => s.name ?? s.project
 /** One that waits for something else looks at rest, as nothing is up to you. */
 const lookOf = (s: RobotSession): RobotState => (s.waits ? 'resting' : s.state)
 const sayOf = (s: RobotSession) => (s.waits ? 'Waiting' : NAME[s.state])
-const artOf = (s: RobotSession): Art => ({ state: lookOf(s), of: called(s) })
-const artKey = (a: Art) => `${a.state} ${a.of}`
-
-async function draw($: EngineInterface, s: Art) {
-  const key = artKey(s)
-  if (fetching.has(key) || (await read($, artAtom))[key]) return
-  fetching.add(key)
-  try {
-    const { ok, text } = await ask($, 'GET', `/robot.svg?state=${s.state}&project=${encodeURIComponent(s.of)}`)
-    if (ok) await update($, artAtom, art => ({ ...art, [key]: text }))
-  } finally {
-    fetching.delete(key)
-  }
-}
 
 async function openSession($: EngineInterface, s: RobotSession) {
   try {
@@ -381,7 +362,6 @@ const short = (n: number) => (n < 1000 ? String(n) : n < 1_000_000 ? `${(n / 100
 async function lookAt($: EngineInterface, table: ElementTable) {
   const { Box, Text, Button, Link } = table
   const Svg = 'Svg' in table ? table.Svg : undefined
-  const art = await read($, artAtom)
   const me = await read($, meAtom)
   const now = await $.clock.now()
   const naming = await read($, namingAtom)
@@ -397,7 +377,7 @@ async function lookAt($: EngineInterface, table: ElementTable) {
   const gone = undoable(await read($, deletedAtom), now)[0]?.task
   const Select = 'Select' in table ? table.Select : undefined
   const Input = 'Input' in table ? table.Input : undefined
-  return { Box, Text, Button, Link, Svg, Select, Input, art, me, now, naming, project, giving, showAll, opening, closing, reviewing, removing, starting, open, gone }
+  return { Box, Text, Button, Link, Svg, Select, Input, me, now, naming, project, giving, showAll, opening, closing, reviewing, removing, starting, open, gone }
 }
 type Look = Awaited<ReturnType<typeof lookAt>> & { view: RobotView; tight: RobotView['tight'] }
 
@@ -454,12 +434,11 @@ function todo(look: Look, t: RobotTask, action: RenderChildren) {
 }
 
 /** A robot at rest: one line, until you press More. */
-function restingRow($: EngineInterface, { Box, Text, Button, Svg, art }: Look, s: RobotSession, mine: RobotTask[]) {
-  const svg = art[artKey(artOf(s))]
+function restingRow($: EngineInterface, { Box, Text, Button, Svg }: Look, s: RobotSession, mine: RobotTask[]) {
   const more = [s.asleep ? 'Asleep' : sayOf(s), s.reload.length && 'needs /reload-plugins', mine.length && `${mine.length} to-do${mine.length > 1 ? 's' : ''}`, s.pr && `PR ${s.pr.number}: ${s.pr.text}`].filter(Boolean).join(' · ')
   const line = (
     <Box gap={1} alignItems="center">
-      <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt="" width={40} height={36} /> : <Text color="inactive">●</Text>}</Box>
+      <Box flexShrink={0}>{Svg ? <Svg source={robotPicture(lookOf(s), called(s))} alt="" width={40} height={36} /> : <Text color="inactive">●</Text>}</Box>
       <Box flexDirection="column" flexShrink={1} minWidth={0}>
         <Text weight="semibold" wrap="truncate-end">{called(s)}</Text>
         <Text size="caption" dimColor wrap="truncate-end">{more}</Text>
@@ -506,11 +485,11 @@ function contextBar({ Box, Text }: Look, s: RobotSession) {
 
 /** The robot itself: who it is, how it is and what it does. */
 function face(look: Look, s: RobotSession) {
-  const { Box, Text, Svg, art } = look
-  const svg = art[artKey(artOf(s))], ink = INK[lookOf(s)]
+  const { Box, Text, Svg } = look
+  const ink = INK[lookOf(s)]
   return (
     <Box gap={1} alignItems="center">
-      <Box flexShrink={0}>{Svg && svg ? <Svg source={svg} alt={`Robot: ${sayOf(s)}`} width={104} height={94} /> : <Text color={COLOR[lookOf(s)]}>●</Text>}</Box>
+      <Box flexShrink={0}>{Svg ? <Svg source={robotPicture(lookOf(s), called(s))} alt={`Robot: ${sayOf(s)}`} width={104} height={94} /> : <Text color={COLOR[lookOf(s)]}>●</Text>}</Box>
       <Box flexDirection="column" gap={0.4} flexGrow={1} flexShrink={1} minWidth={0}>
         <Box gap={1} alignItems="center" justifyContent="space-between">
           <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" wrap="truncate-end">{called(s)}</Text></Box>
@@ -532,16 +511,13 @@ function face(look: Look, s: RobotSession) {
 }
 
 /** Its helpers, as small robots under it. */
-function helpersOf({ Box, Text, Svg, art }: Look, s: RobotSession) {
-  return s.helpers.map(sub => {
-    const small = art[artKey({ state: 'working', of: sub.type })]
-    return (
-      <Box key={`h:${sub.id}`} gap={1} alignItems="center" paddingLeft={4}>
-        {Svg && small ? <Svg source={small} alt="Small robot: working" width={44} height={40} /> : <Text color="suggestion">↳</Text>}
-        <Text wrap="truncate-end">{sub.type}: {sub.task || sub.doing}</Text>
-      </Box>
-    )
-  })
+function helpersOf({ Box, Text, Svg }: Look, s: RobotSession) {
+  return s.helpers.map(sub => (
+    <Box key={`h:${sub.id}`} gap={1} alignItems="center" paddingLeft={4}>
+      {Svg ? <Svg source={robotPicture('working', sub.type)} alt="Small robot: working" width={44} height={40} /> : <Text color="suggestion">↳</Text>}
+      <Text wrap="truncate-end">{sub.type}: {sub.task || sub.doing}</Text>
+    </Box>
+  ))
 }
 
 function queueBox($: EngineInterface, { Box, Text, Button, now }: Look, s: RobotSession) {

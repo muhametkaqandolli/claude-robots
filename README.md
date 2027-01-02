@@ -39,6 +39,8 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 
 - `hooks/`: the mod. `robots.tsx` and `tasks.tsx` are the two panes, `register.tsx` joins them, `place.ts` finds the folders, `system.ts` holds what Windows and macOS do differently (for the server: `server/lib/system.mjs`).
 - `server/`: reads Claude Code's logs and answers the pane and the page. No dependencies. `server.mjs` decides who may ask and holds the table of routes, `lib/answers.mjs` has one function for each route, `lib/robots.mjs` puts the robots, their tasks and their queues together.
+- `shared/rules.mjs`: what the mod and the server both go by: how the board's file and the settings are read, names, titles, the order of tasks, and which repo a worktree belongs to.
+- `shared/robot.mjs`: the robots, drawn by the mod for the pane and by the page for itself.
 - `skills/review-project`: what the Review button asks for.
 - Your names, given tasks and board are in `~/.claude/robots`, never in here.
 
@@ -52,7 +54,7 @@ Alerts need the server, which only starts where a Robots pane shows. With `open`
 
 - Click a robot to open its session in the Claude app. A session in a terminal has no such link.
 - "Written by Claude" is output tokens. "All, with cache" adds input and cache, which is mostly the same text read again.
-- What it read is remembered in `~/.claude/robots/read-logs.jsonl`, so that the next start reads only the logs that changed and those of running sessions: ids, times, token counts and the names of models, projects, tools, skills, commands and hook scripts, never what a command or message says. After an update of the mod all are read once more. The file can be deleted at any time.
+- What it read is remembered in `~/.claude/robots/read-logs.jsonl`, so that the next start reads only the logs that changed and those of running sessions: ids, times, token counts and the names of models, projects, tools, skills, commands and hook scripts, never what a command or message says. All are read once more only after an update that changes how they are read (`READING` in `server/lib/logs.mjs`). The file can be deleted at any time.
 - Claude Code logs only some hook runs, so the hook counts are too low.
 - The log format is Claude Code's own and can change. Then fix `server/lib/logs.mjs` or `server/lib/live.mjs`.
 
@@ -68,6 +70,7 @@ Names and to-dos are edited in the Robots pane; the website only shows them. Bot
 - **Where an organization manages Claude Code** (managed settings, or a Team or Enterprise login) it skips the board rules the mod adds to the system prompt. The descriptions of the board tools say them too.
 - **What Claude reads:** the board tool gives a session its own project's tasks and only counts those of the others, to save tokens. It reads another project when it names it, and all of them when you ask about all.
 - **The board file** is only written when all of it is understood. One that is not (no list of tasks, a task without an id, a later format, broken JSON) is left alone, and the Tasks pane says why.
+- **Done long ago:** a task done more than 30 days ago moves to a second file beside the board's (`board.done.json`) with the next change, so that the board's own file stays small. The Tasks pane and Claude see it as before: it keeps its number and can be read, edited, reopened and deleted. That file is only ever added to, so a deleted or reopened task still stands in it; the board's own file says what counts. Back up both. What it held before its last change is in `board.done.bak.json`, should a write ever break off. A session that still runs a version before 0.5.14 doesn't see those tasks, and a change it makes can bring deleted ones back as done.
 - **Edit:** open a task in the Tasks pane and press Edit to change its title, note, priority or impact. If another session changed the same words meanwhile, Save says so first.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in both panes and in the queue; one without labels counts as medium.
 - **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone, but stays with one that sleeps.
@@ -120,7 +123,8 @@ A robot shows the pull request its session worked on last, and what it waits for
 - **Steps:** "Step 3 of 5" comes from the plan Claude reports with `update_plan` or the usage band's `progress`, read from the logs.
 - **Forecast:** the 5-hour limit goes by the last hour (after a restart of the server by the average since the window began), the week by its average so far.
 - "Something else answers on port 4600": another program or another account's dashboard has the port, or an older version of this server still runs. Only one can have it; stop that one.
-- When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`).
+- When the pane is drawn and the server doesn't answer, it starts the server without a window. That server ends itself 10 minutes after the last question (`--idle-exit 10`). A dashboard page in a hidden tab asks every 30 seconds, for its title, and keeps no server running.
+- **Reports:** each session tells the server about itself every 3 seconds, or 9 while its pane is hidden, and gets all robots and tasks back. While nothing changed the answer is only "same".
 - **Updates:** a session with a newer mod ends an older server and starts its own, by the version in `.claude-plugin/plugin.json`. An older mod leaves a newer server alone, so sessions on different versions don't take turns. Not while a task is on its way to a session, nor for a server you started yourself.
 - After an edit to the mod: `/reload-plugins`. After an edit to the server: stop it, or raise the version.
 - Tests: `npm test` for the server and the check, `claude plugin test .` for the mod, `claude plugin validate .` for the plugin. GitHub runs all three, and a type check of the mod, on Windows for every pull request, and on Windows and macOS after a merge, where the newest one counts (`.github/workflows/tests.yml`). For a branch on both: `gh workflow run tests.yml --ref <branch>`.

@@ -1,28 +1,30 @@
 // What the server answers, one function a route. Each gets the server's own things and the call: `json()` is its body, `send` answers it.
 // The door, which decides who may ask, is in server.mjs.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fits, goOnPrompt, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './crew.mjs';
+import { fits, goOnPrompt, onTask, OUTCOMES, reviewPrompt, taskPrompt } from './crew.mjs';
 import { finish, newQueue, outcome as queueOutcome, runAnyway, tightLimit, waitingIn } from './queue.mjs';
 import { stats as statsOf } from './stats.mjs';
 import { isOwnPath } from './system.mjs';
 import { isNewer } from './version.mjs';
-import { robotFile, STATES } from '../public/robot.js';
+import { STYLE } from '../../shared/robot.mjs';
+import { BRIEF_MAX, REVIEWS } from '../../shared/rules.mjs';
 
-const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['robot.js', 'text/javascript'], '/robot.css': ['robot.css', 'text/css'], '/style.css': ['style.css', 'text/css'] };
+const ANGLES = REVIEWS.map(([angle]) => angle);
+const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['../../shared/robot.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const SKILL = path.join(PUBLIC, '..', '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
 const RESERVED = /^(con|prn|aux|nul|(com|lpt)\d)$/; // on a Mac too: the project may come to a Windows computer later
-const BRIEF_MAX = 4000; // the same as in hooks/robots.tsx
 
 const live = async ({ logs, reports, robots }) => { const limits = reports.limits(); return { ready: logs.ready, ...(await robots.state()), limits, tight: tightLimit(limits) }; };
 /** Where a new session most likely goes: the projects folder, the ones in it, and ~/.claude/mods. */
 const foldersIn = async ({ claudeDir, projectsDir }) => { const mods = path.join(claudeDir, 'mods').replaceAll('\\', '/'); try { return [projectsDir, ...(await fs.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => `${projectsDir}/${d.name}`), ...await fs.stat(mods).then(() => [mods], () => [])]; } catch { return []; } };
 const newSession = ({ openInApp }, folder, text) => openInApp(!folder ? 'claude://code/new' : `claude://code/new?folder=${encodeURIComponent(path.resolve(folder))}${text ? `&q=${encodeURIComponent(text)}` : ''}`);
 
-/** A session's regular report. It gets everyone's robots back, and a prompt when one is left for it. */
+/** A session's regular report. It gets everyone's robots back, or only `same` while it `has` them as they are, and a prompt when one is left for it. */
 export async function report(server, { json, send, res }) {
   const { alerts, crew, logs, reports, robots, settings, version } = server;
   const said = json();
@@ -33,7 +35,9 @@ export async function report(server, { json, send, res }) {
   if (prompt && !confirms) { server.answering++; res.on('close', () => { server.answering--; }); } // at once: from here on only this answer holds it
   const key = (took || (prompt && !confirms)) && (await robots.shown()).find((s) => s.id === said.session)?.key;
   if (key) await crew.took(key); // before the answer is made, which shows it
-  return send(200, 'application/json', JSON.stringify({ ...(await live(server)), today: server.today.output, folders: await foldersIn(server), alerts: alerts.list, sound: settings.sound, prompt: prompt?.text ?? null, promptId: prompt?.id ?? null, outdated: isNewer(said.version, version) }));
+  const view = { ...(await live(server)), today: server.today.output, folders: await foldersIn(server), sound: settings.sound };
+  const id = createHash('sha256').update(JSON.stringify(view)).digest('hex').slice(0, 16);
+  return send(200, 'application/json', JSON.stringify({ ...(said.has === id ? { same: true } : view), id, alerts: alerts.list, prompt: prompt?.text ?? null, promptId: prompt?.id ?? null, outdated: isNewer(said.version, version) }));
 }
 
 /** A newer mod starts its own server next; an older one never ends a newer server, so they don't take turns. */
@@ -89,7 +93,7 @@ export async function gone({ crew, robots }, { json, send }) {
 /** Review: asks a robot to look for to-dos in its project. */
 export async function review({ crew, reports, robots }, { json, send }) {
   const { robot: key, angle } = json() ?? {}, robot = (await robots.running()).find((s) => s.key === key);
-  if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
+  if (!robot || !ANGLES.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${ANGLES.join(', ')}.`);
   if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
   if (robot.state === 'working' || robot.state === 'needs' || crew.queues.has(key)) return send(409, 'text/plain', 'It is busy. Try again when it is done.');
   if (!robot.home) return send(409, 'text/plain', 'It runs in no project folder, so its finds would have no board.');
@@ -196,15 +200,9 @@ export async function stats({ logs }, { send, url }) {
   return send(200, 'application/json', JSON.stringify(statsOf(logs, { days })));
 }
 
-/** One robot as a drawing. */
-export async function drawing(server, { send, url }) {
-  const state = url.searchParams.get('state');
-  if (!STATES.includes(state)) return send(400, 'text/plain', `state must be one of ${STATES.join(', ')}`);
-  return send(200, 'image/svg+xml', robotFile(state, url.searchParams.get('project') || '', await fs.readFile(path.join(PUBLIC, 'robot.css'), 'utf8')));
-}
-
 /** The dashboard page and its files. */
 export async function page(server, { send, url }) {
+  if (url.pathname === '/robot.css') return send(200, 'text/css', STYLE);
   const file = PAGE[url.pathname];
   if (!file) return send(404, 'text/plain', 'Not found');
   return send(200, file[1], await fs.readFile(path.join(PUBLIC, file[0])));

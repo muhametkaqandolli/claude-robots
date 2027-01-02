@@ -9,7 +9,7 @@ const EARLY = { five: ENOUGH, week: 12 * HOUR }; // before that the average says
  *  @param samples earlier readings of this window, oldest first: [{ at, pct }] */
 export function runsOutAt(kind, { pct, resetsAt }, samples, now) {
   const reset = Date.parse(resetsAt), begun = reset - WINDOW[kind];
-  if (pct >= 100) return now;
+  if (pct >= 100) return Math.floor(now / STEP) * STEP;
   const from = kind === 'five' ? samples.find((s) => now - s.at <= RECENT) : null;
   let rate;
   if (from && now - from.at >= ENOUGH) rate = (pct - from.pct) / (now - from.at);

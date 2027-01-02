@@ -2,13 +2,16 @@
 // Every file is read once, then only what was added since. What it came to is remembered in a file of our own for the next start.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { projectName } from './crew.mjs';
+import { asProject, folderOf, repoBeside as findRepo, slashes, within } from '../../shared/rules.mjs';
 import { prLink } from './prs.mjs';
 import { Steps } from './steps.mjs';
 
+/** Which way of reading the remembered file came from. Raise it when the same log would now give other messages, events or picks, or the file looks different: then all logs are read once more. */
+export const READING = 1;
 const CHUNK = 8 * 1024 * 1024;
 const REMEMBER_BYTES = 64 * 1024 * 1024; // less is read again as fast as it is remembered
-const LIST_MS = 10_000; // listing every folder costs ten times as much as asking the known logs for their size
+const LIST_MS = 10_000; // how soon a new log is found
+const ALL_MS = 5 * 60_000; // how often every folder is listed and every quiet log looked at: both cost far more than all the rest
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
 export function localDay(ms) {
@@ -19,7 +22,7 @@ export function localDay(ms) {
 /** The folder a session works in, as a project name. */
 export function projectOf(cwd, projectsDir) {
   if (!cwd) return 'unknown';
-  const c = clean(cwd), root = clean(projectsDir);
+  const c = slashes(cwd), root = slashes(projectsDir);
   if (c.toLowerCase() === root.toLowerCase()) return 'general';
   if (c.toLowerCase().startsWith(root.toLowerCase() + '/')) return c.slice(root.length + 1).split('/')[0];
   if (/\/\.claude\/mods(\/|$)/i.test(c)) return 'mods';
@@ -27,32 +30,15 @@ export function projectOf(cwd, projectsDir) {
   return c.split('/').pop() || 'unknown';
 }
 
-const clean = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-const within = (at, dir) => `${clean(at || '')}/`.toLowerCase().startsWith(`${clean(dir)}/`.toLowerCase());
-/** The folder in the projects folder that holds `at`, or ''. */
-const folderOf = (at, projectsDir) => (within(at, projectsDir) ? clean(at).slice(clean(projectsDir).length + 1).split('/')[0] : '');
-
 /** The project whose own folder a session works in, a worktree inside it included, or `mods`; null anywhere else, also where the folder has a project's name, and for a folder the board can't name. */
 export function homeOf(cwd, projectsDir, modsDir) {
   if (modsDir && within(cwd, modsDir)) return 'mods';
   const name = folderOf(cwd, projectsDir);
-  return projectName(name) && name.trim();
+  return asProject(name) ? name.trim() : null;
 }
 
-/** The repo in the projects folder that the folder beside it is a git worktree of; null for any other folder. Git keeps the
- *  link at both ends, and both have to agree: a copied folder still names the repo. The same as `repoBeside` in hooks/tasks.tsx. */
-export async function repoBeside(cwd, projectsDir) {
-  const name = folderOf(cwd, projectsDir), slashes = (p) => p.replace(/\\/g, '/');
-  if (!name) return null;
-  try {
-    const file = path.resolve(projectsDir, name, '.git');
-    const git = path.resolve(path.dirname(file), /^gitdir: (.+)$/m.exec(await fs.readFile(file, 'utf8'))[1].trim());
-    const back = path.resolve(git, (await fs.readFile(path.join(git, 'gitdir'), 'utf8')).trim());
-    const [root, its, own, named] = await Promise.all([projectsDir, git, file, back].map((p) => fs.realpath(p))); // git writes the long path, where ours may be a short one (RUNNER~1) or a link
-    const repo = named === own ? /^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(slashes(path.relative(root, its)))?.[1] : null;
-    return projectName(repo) && repo;
-  } catch { return null; } // a repo of its own, whose .git is a folder, or no repo
-}
+/** The repo in the projects folder that the folder beside it is a git worktree of; null for any other folder. */
+export const repoBeside = async (cwd, projectsDir) => (await findRepo(cwd, projectsDir, { read: (file) => fs.readFile(file, 'utf8'), real: (at) => fs.realpath(at) })) ?? null;
 
 /** What a tool call is doing, in a few safe words: never the command itself, which could hold a secret. */
 export function describeTool(name, input = {}) {
@@ -111,11 +97,11 @@ async function listAll(dir) {
 }
 
 export class Logs {
-  #names = []; #listedAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
+  #names = new Set(); #listedAt = -Infinity; #allAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
 
   /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next.
-   *  `memory`: the file that remembers what was read, as `version` of this reader understood it; none without it. */
-  constructor({ root, projectsDir, sliceMs = 1000, memory = null, version = null, rememberBytes = REMEMBER_BYTES }) {
+   *  `memory`: the file that remembers what was read, and by which `version` of the reading; none without it. */
+  constructor({ root, projectsDir, sliceMs = 1000, memory = null, version = READING, rememberBytes = REMEMBER_BYTES }) {
     this.#memory = memory; this.#version = version; this.#rememberBytes = rememberBytes;
     this.sliceMs = sliceMs;
     this.root = root;
@@ -129,7 +115,8 @@ export class Logs {
   }
 
   /** Reads what is new. Calls made while one runs share it.
-   *  `first`: ids of running sessions. Their logs are always read, and the others, newest first, only for a while. */
+   *  `first`: ids of running sessions. Their logs are always read, and the others, newest first, only for a while. Once all
+   *  are read, a log that no running session writes to and that was quiet for a while is looked at only every few minutes. */
   scan(now = Date.now(), first = null) {
     this.scanning ??= this.#scan(now, first).finally(() => { this.scanning = null; });
     return this.scanning;
@@ -137,11 +124,15 @@ export class Logs {
 
   async #scan(now, first) {
     const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY' && !isDenied(e)) throw e; return null; }; // tried again at the next scan
+    const all = !first || !this.ready || now - this.#allAt >= ALL_MS;
     if (now - this.#listedAt >= LIST_MS) {
-      this.#names = (await listAll(this.root).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      const names = (await (all ? listAll(this.root) : this.#listNew(first)).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      this.#names = new Set(all ? names : [...this.#names, ...names]);
       this.#listedAt = now;
+      if (all) this.#allAt = now;
     }
-    const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
+    const isQuiet = (name) => { const f = this.files.get(path.join(this.root, name)); return f && !first.includes(f.session) && now - f.mtime > ALL_MS; };
+    const found = await Promise.all([...this.#names].filter((name) => all || !isQuiet(name)).map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
     if (!this.#isRecalled) { this.#isRecalled = true; await this.#recall(found.filter((x) => x.st)); }
     const begun = Date.now(), runs = (x) => !!first?.includes(x.session);
     let read = false;
@@ -154,6 +145,14 @@ export class Logs {
     }
     this.ready = true;
     if (this.#memory && this.#unsaved >= this.#rememberBytes) await this.#remember().catch((e) => console.error('Remembering the logs failed:', e.message));
+  }
+
+  /** Where a new log can come up: each project's folder holds those of its sessions, and a running session's own folder those of its helpers. */
+  async #listNew(running) {
+    const list = (dir, how) => fs.readdir(path.join(this.root, dir), how).then((names) => names.map((n) => path.join(dir, n)), () => []); // a file, gone, or not ours to read
+    const inside = (await Promise.all((await fs.readdir(this.root)).map((dir) => list(dir)))).flat();
+    const own = inside.filter((n) => running.includes(path.basename(n)));
+    return [...inside, ...(await Promise.all(own.map((dir) => list(path.join(dir, 'subagents'), { recursive: true })))).flat()];
   }
 
   /** Takes over what an earlier server read from the logs that are still the same. Anything odd about it, and all are read. */

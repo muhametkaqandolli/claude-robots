@@ -2,10 +2,10 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardDeleted, BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
+import { KINDS, LEVELS, STATUSES, TITLE_MAX, asLevel, asProject, oneLine, readBoard, repoBeside } from '../shared/rules.mjs'
 import {
-  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeOthers, describeProjects, describeTask,
-  diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseQuick, pickProject,
-  projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask,
+  KIND_TAG, STATUS_NAME, addTask, bar, counts, dayOf, describeOthers, describeProjects, describeTask, diffEffects, findTask, fmtDay, homeProject, inProject, isOld,
+  isTooLong, labels, lane, nextUp, oldBackup, oldFile, parseQuick, pickProject, projects, restoreTask, serialize, trash, undoable, updateTask, withOld,
 } from './board'
 import type { TaskPatch } from './board'
 import { readPlace } from './place'
@@ -133,6 +133,10 @@ const cut = (s: string, n: number) => ([...s].length <= n ? s : [...s].slice(0, 
 
 /** Why the board's file can't be used, as the pane shows it. */
 let problem: string | null = null
+/** The tasks done long ago, as last read from their own file, and the version of it. `tasks` is null when it can't be used: then it is left alone, and nothing more is moved there. */
+let old: { version: number; tasks: BoardTask[] | null } | null = null
+/** Whether the last try to move tasks there failed. */
+let isStuck = false
 /** The version of the board's file that the pane shows. */
 let shownVersion: number | undefined
 let writing: Promise<unknown> = Promise.resolve()
@@ -158,27 +162,66 @@ async function setProblem($: EngineInterface, why: string | null) {
 /** What a tool says when the board's file could not be read or written. */
 const cannot = (what: 'read' | 'write') => `Could not ${what} the board file ${place?.board ?? ''}.${problem ? ` ${problem} It is left as it is.` : ''}`
 
-/** The board and the version it was read at: asked before reading, so that a write in between counts as newer. */
-async function load($: EngineInterface): Promise<{ tasks: BoardTask[]; last: number; deleted: BoardDeleted[]; version: number }> {
-  const FILE = await boardFile($)
-  if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
+/** A file that was read and makes no sense, unlike one that could not be read just now. */
+class Unusable extends Error {}
+
+/** What a file holds and the version it was read at: asked before reading, so that a write in between counts as newer. */
+async function readVersion($: EngineInterface, file: string, tries = TRIES) {
   for (let n = 1; ; n++) {
-    const { version } = await $.fs.stat(FILE)
+    const { version } = await $.fs.stat(file)
     if (version === undefined) throw new Error('the board has no version to write against')
-    const text = String(await $.fs.read(FILE))
+    const text = String(await $.fs.read(file))
     try {
-      const board = readBoard(text)
-      await setProblem($, null)
-      return { ...board, version }
+      return { ...readBoard(text), version }
     } catch (err) {
-      const isCut = err instanceof SyntaxError // another session may be writing it
-      if (!isCut || n === TRIES) {
-        await setProblem($, isCut ? 'It is not valid JSON.' : (err as Error).message)
-        throw err
-      }
-      await $.clock.sleep(AGAIN_MS)
+      const isCut = err instanceof SyntaxError
+      if (!isCut || n === tries) throw new Unusable(isCut ? 'It is not valid JSON.' : (err as Error).message)
+      await $.clock.sleep(AGAIN_MS) // another session may be writing it
     }
   }
+}
+
+/** The tasks done long ago. Their file seldom changes, so it is only read when it did. */
+async function loadOld($: EngineInterface) {
+  const file = oldFile(await boardFile($))
+  let version: number | undefined
+  try {
+    version = (await $.fs.exists(file)) ? (await $.fs.stat(file)).version : 0
+    if (version === 0) return (old = { version, tasks: [] })
+    const isKnown = old?.version === version
+    if (old?.tasks && isKnown) return old
+    const { tasks, version: at } = await readVersion($, file, isKnown ? 1 : TRIES) // no long wait each time for one that stays damaged
+    return (old = { version: at, tasks })
+  } catch {
+    return (old = { version: version ?? -1, tasks: null })
+  }
+}
+
+type Board = { /** From both files. */ tasks: BoardTask[]; /** Those of the board's own file. */ own: ReadonlySet<BoardTask>; old: { version: number; tasks: BoardTask[] | null }; last: number; deleted: BoardDeleted[]; gone: number[]; version: number }
+
+/** The whole board and the version of its own file. Both files are read as they stood at one moment: else a task on its way from one to the other could be missing, or an older one take its place. */
+async function load($: EngineInterface): Promise<Board> {
+  const FILE = await boardFile($)
+  if (!(await $.fs.exists(FILE))) await $.fs.write(FILE, serialize([]), { ifVersion: 0 })
+  for (let n = 1; n <= TRIES; n++) {
+    if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS)
+    const board = await readVersion($, FILE).catch(async err => {
+      if (err instanceof Unusable) await setProblem($, err.message)
+      throw err
+    })
+    await setProblem($, null)
+    const filed = await loadOld($)
+    if ((await $.fs.stat(FILE)).version === board.version) return { ...board, tasks: withOld(board.tasks, filed.tasks ?? [], board.gone), own: new Set(board.tasks), old: filed }
+  }
+  throw new Error('other sessions keep changing the board')
+}
+
+/** Copies tasks done long ago to their own file, as the board has them. `false` when another session wrote there since `board` was read: then it is out of date. */
+async function file($: EngineInterface, { old: { version, tasks } }: Board, aged: readonly BoardTask[]): Promise<boolean> {
+  const FILE = await boardFile($)
+  const nums = new Set(aged.map(t => t.num)), next = [...(tasks ?? []).filter(t => !nums.has(t.num)), ...aged]
+  if (tasks?.length) await $.fs.write(oldBackup(FILE), serialize(tasks))
+  return (await $.fs.write(oldFile(FILE), serialize(next), { ifVersion: version })).isSet
 }
 
 async function readFile($: EngineInterface): Promise<BoardTask[]> {
@@ -226,16 +269,28 @@ async function show($: EngineInterface, next: BoardTask[], deleted: BoardDeleted
 
 /** Reads the file fresh, applies `fn`, writes it back and shows the result; one change at a time.
  *  When another session wrote in between, it starts over from what is there now, so `fn` may run more than once.
- *  `last`: the last number the board gave. `deleted`: what Undo can bring back; whatever `fn` leaves out joins it. */
+ *  `last`: the last number the board gave. `deleted`: what Undo can bring back; whatever `fn` leaves out joins it.
+ *  A task done long ago is copied to its own file first and leaves the board's with this change. That file is only added to, and only with what the board holds: stopped at any point, no task is lost. */
 function mutate($: EngineInterface, fn: (tasks: BoardTask[], last: number, deleted: BoardDeleted[]) => BoardTask[]): Promise<BoardTask[]> {
   const run = writing.then(async () => {
     const FILE = await boardFile($)
     for (let n = 1; n <= TRIES; n++) {
       if (n > 2) await $.clock.sleep(Math.random() * AGAIN_MS) // several at once: not all in step again
-      const { tasks, last, deleted, version } = await load($)
+      const board = await load($), { tasks, last, deleted, own } = board
       const next = fn(tasks, last, deleted)
-      const kept = trash(tasks, next, deleted, await $.clock.now())
-      const written = await $.fs.write(FILE, serialize(next, last, kept), { ifVersion: version })
+      const now = await $.clock.now()
+      const kept = trash(tasks, next, deleted, now)
+      const aged = board.old.tasks ? next.filter(t => own.has(t) && isOld(t, now)) : [] // one that this change edits goes with the next
+      isStuck = false
+      if (aged.length) { // also when they stand there as they are: a session that read both files before has to notice
+        const isSet = await file($, board, aged).catch(() => null)
+        if (isSet === false) continue
+        isStuck = isSet === null
+      }
+      const leaves = new Set(isStuck ? [] : aged), nums = new Set(next.map(t => t.num))
+      const stay = next.filter(t => !leaves.has(t) && (own.has(t) || !tasks.includes(t))) // without those that stand in the other file as they are
+      const gone = [...new Set([...board.gone, ...tasks.map(t => t.num)])].filter(num => !nums.has(num))
+      const written = await $.fs.write(FILE, serialize(stay, Math.max(last, ...nums), kept, gone), { ifVersion: board.version })
       if (!written.isSet) continue
       shownVersion = written.version
       await show($, next, kept)
@@ -260,7 +315,7 @@ export async function undo($: EngineInterface, num: number) {
 
 async function poll($: EngineInterface) {
   try {
-    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem) return // a backup put back has its old version
+    if ((await $.fs.stat(await boardFile($))).version === shownVersion && !problem && !isStuck && (!old || old.tasks)) return // a backup put back has its old version
     const { tasks, deleted, version } = await load($)
     shownVersion = version
     await show($, tasks, deleted)
@@ -384,24 +439,6 @@ async function remove($: EngineInterface, id: string) {
   if (await change($, tasks => tasks.filter(t => t.id !== id))) $.ui.toast('Task deleted. Undo is at the top of the pane.')
 }
 
-/** The repo in the projects folder that the folder beside it is a git worktree of. Both ends of git's link have to agree. The same as `repoBeside` in server/lib/logs.mjs. */
-async function repoBeside($: EngineInterface, root: string, dir: string): Promise<string | undefined> {
-  const at = resolvePath(dir, root), base = `${dir}/`.toLowerCase()
-  if (!at.toLowerCase().startsWith(base)) return undefined
-  const folder = at.slice(0, base.length) + at.slice(base.length).split('/')[0]
-  try {
-    const git = resolvePath(folder, /^gitdir: (.+)$/m.exec(String(await $.fs.read(`${folder}/.git`)))?.[1] ?? '')
-    const back = resolvePath(git, String(await $.fs.read(`${git}/gitdir`)))
-    // git writes the long path, where ours may be a short one (PROJEC~1) or a link
-    const real = async (path: string) => resolvePath('', (await $.fs.stat(path, { resolve: true })).realPath ?? path).toLowerCase()
-    if ((await real(back)) !== (await real(`${folder}/.git`))) return undefined
-    const its = await real(git), all = `${await real(dir)}/`
-    return its.startsWith(all) ? asProject(/^([^/]+)\/\.git\/worktrees\/[^/]+$/.exec(its.slice(all.length))?.[1]) : undefined
-  } catch {
-    return undefined // a repo of its own, whose .git is a folder, or no repo
-  }
-}
-
 /** The task board, at the start of a session. */
 export async function start($: EngineInterface) {
   // A name the engine refuses (2.1.299 made /tasks built in) must not cost the tools and the pane.
@@ -414,7 +451,8 @@ export async function start($: EngineInterface) {
     // a session in a project's own folder shows that project and adds tasks to it
     place = await readPlace($)
     const root = await $.session.root()
-    const home = (await repoBeside($, root, place.projects)) ?? homeProject(root, place.projects) ?? null
+    const disk = { read: async (file: string) => String(await $.fs.read(file)), real: async (path: string) => (await $.fs.stat(path, { resolve: true })).realPath ?? path }
+    const home = asProject(await repoBeside(root, place.projects, disk)) ?? homeProject(root, place.projects) ?? null
     await update($, homeAtom, () => home)
     const { tasks, deleted, version } = await load($)
     shownVersion = version
@@ -599,6 +637,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {trouble && <Text color="warning" wrap="wrap">Can't use the board file {place?.board ?? ''}. {trouble} It is left as it is, and nothing here can change. Put the file right, and the pane goes on by itself.</Text>}
+        {old && !old.tasks && <Text color="warning" wrap="wrap">Can't read {oldFile(place?.board ?? '')}, so tasks done over a month ago are missing here. It is left as it is. What it held before its last change is in {oldBackup(place?.board ?? '')}.</Text>}
+        {isStuck && old?.tasks && <Text color="warning" wrap="wrap">Can't write {oldFile(place?.board ?? '')}, so tasks done over a month ago stay in the board's own file.</Text>}
         <Box flexDirection="column">
           <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
             {names.length > 1 ? (

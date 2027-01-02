@@ -2,40 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { byLabels, readBoard, titleOf } from '../../shared/rules.mjs';
 
 const OPEN = ['doing', 'todo', 'waiting'];
-const LEVELS = ['high', 'medium', 'low'];
-const level = (v) => (LEVELS.includes(v) ? v : null);
-const weight = (v) => (level(v) ? LEVELS.indexOf(v) : 1); // no label counts as medium
-
-const TITLE_MAX = 200;
-/** A title as one line of limited length, without characters nobody sees: it goes into prompts, where a line of its own would read like your instruction. The same characters as in hooks/board.ts. */
-export function titleOf(text) {
-  const line = [...text.replace(/[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\u{e0000}-\u{e007f}]+/gu, ' ').trim()];
-  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1).join('')}…` : line.join('');
-}
-
-/** The board's open tasks, in the order both panes show. Reads the file as hooks/board.ts does, which writes it, and throws where that one does: a test holds the two together. */
-function openTasks(text) {
-  const d = JSON.parse(text), list = Array.isArray(d) ? d : d?.tasks;
-  if (!Array.isArray(list) || ![undefined, 1].includes(d.version) || !list.every((t) => t?.id && typeof t.id === 'string')) throw new Error('Not a board this version knows.');
-  const all = list.map((t) => ({
-    num: Number.isInteger(t.num) && t.num > 0 ? t.num : 0, project: projectName(t.project) ?? 'general', title: titleOf(String(t.title ?? '')),
-    status: t.status === 'done' || OPEN.includes(t.status) ? t.status : 'todo', priority: level(t.priority), impact: level(t.impact), rank: Number.isFinite(t.rank) ? t.rank : 0,
-  }));
-  const seen = new Set();
-  let free = Math.max(0, Number.isSafeInteger(d?.last) ? d.last : 0, ...all.map((t) => t.num)) + 1;
-  for (const t of all) { if (!t.num || seen.has(t.num)) t.num = free++; else seen.add(t.num); }
-  return all.filter((t) => t.status !== 'done')
-    .sort((a, b) => OPEN.indexOf(a.status) - OPEN.indexOf(b.status) || weight(a.priority) - weight(b.priority) || weight(a.impact) - weight(b.impact) || a.rank - b.rank)
-    .map(({ rank, ...t }) => t);
-}
-
-/** A project name as the board keeps it: a folder's name in small letters, or null for one it cannot. The same as `asProject` in hooks/board.ts. */
-export function projectName(v) {
-  const name = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return name && name.length <= 100 && titleOf(name) === name && !/^\.|[\\/:*?"<>|]/.test(name) ? name : null;
-}
+/** The board's open tasks, in the order both panes show. */
+const openTasks = (text) => readBoard(text).tasks.filter((t) => t.status !== 'done')
+  .sort((a, b) => OPEN.indexOf(a.status) - OPEN.indexOf(b.status) || byLabels(a, b))
+  .map(({ num, project, title, status, priority, impact }) => ({ num, project, title: titleOf(title), status, priority, impact }));
 
 const KEEP_MS = 3 * 24 * 3600e3; // a sleeping robot without a name or a to-do stays so long
 const SEEN_MS = 10 * 60_000; // how exactly it is kept when a session last ran
@@ -239,9 +212,6 @@ export const taskPrompt = (t) => `I pressed Start on this task in the Robots pan
 
 Read the task and its note on the board first and move it to doing, then follow the project's own CLAUDE.md.
 ${REPORT}`;
-
-/** What the Review buttons ask for: angles of the skill review-project that read the same code. The pane has the same list. */
-export const REVIEWS = ['bugs security tests', 'speed simpler', 'design features', 'everything'];
 
 export const reviewPrompt = (angle, project, skill) => `I pressed Review in the Robots pane: review this project (${project}) for "${angle.replaceAll(' ', ', ')}".
 

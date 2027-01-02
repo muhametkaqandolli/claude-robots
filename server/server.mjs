@@ -25,6 +25,8 @@ const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/jav
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const SKILL = path.join(path.dirname(PUBLIC), '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
 const SCAN_MS = 2000;
+const RESERVED = /^(con|prn|aux|nul|(com|lpt)\d)$/; // on a Mac too: the project may come to a Windows computer later
+const BRIEF_MAX = 4000; // the same as in hooks/robots.tsx
 
 /** The body of a small request; null when it is too long. */
 async function bodyOf(req) {
@@ -197,14 +199,17 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
         return send(204, 'text/plain');
       }
       if (req.method === 'POST' && url.pathname === '/api/project') {
-        const { name, brief } = json() ?? {};
+        const { name, brief: said = null } = json() ?? {}, brief = typeof said === 'string' ? said.trim() : said;
         const clean = typeof name === 'string' ? name.trim().toLowerCase().replace(/[\s_]+/g, '-') : '';
-        if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean) || (brief != null && typeof brief !== 'string')) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
+        if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(clean)) return send(400, 'text/plain', 'Give a short name of letters, digits and dashes, like bread-shop');
+        if (RESERVED.test(clean)) return send(400, 'text/plain', `Windows keeps the name ${clean} for itself, and git can't work in such a folder. Pick another name.`);
+        if (brief !== null && typeof brief !== 'string') return send(400, 'text/plain', 'The brief must be text.');
+        if (brief?.length > BRIEF_MAX) return send(400, 'text/plain', `The brief has ${brief.length} characters, and there is room for at most ${BRIEF_MAX}. Make it shorter; the name is fine.`);
         const folder = `${projectsDir}/${clean}`;
         await fs.mkdir(projectsDir, { recursive: true }); // none on a new computer
         try { await fs.mkdir(folder); } catch (e) { if (e.code === 'EEXIST') return send(409, 'text/plain', `${folder} is there already. Pick it under New session.`); throw e; }
         await new Promise((done) => execFile('git', ['init', '-q', '-b', 'main', folder], { windowsHide: true }, (e) => { if (e) console.error('git init failed:', e.message); done(); })); // the folder works without it too
-        newSession(folder, brief?.trim().slice(0, 4000));
+        newSession(folder, brief);
         return send(200, 'text/plain', folder);
       }
       if (req.method === 'POST' && url.pathname === '/api/sound') {

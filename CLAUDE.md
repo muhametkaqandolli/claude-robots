@@ -5,6 +5,7 @@ What it does and where things are: [README.md](README.md). Rules for changing it
 - **Nothing personal in here**, not in code, tests, notes or commit messages: no names, clients, real project names, home folders or email addresses. Tests use `web-shop`, `bakery`, `blog` and `C:/Users/me`. The git hooks check it (`git config core.hooksPath .githooks`); never skip them, and never write the private word list into this repo.
 - No fixed paths: `hooks/place.ts` and `server/lib/place.mjs` find the folders the same way. Change both together.
 - Push a branch, open its pull request and merge it once the check on GitHub is green, without asking: the owner said yes to that for good. Never push to `main` directly, and never publish (make the repo public, a release) unless the owner asks for it.
+- A pull request is tested on Windows only. Before merging a change to what differs between the systems (`hooks/system.ts`, `hooks/place.ts`, `server/lib/system.mjs`, `place.mjs`, `key.mjs`, how the server starts, the workflow) run `gh workflow run tests.yml --ref <branch>` and wait for the Mac too.
 - Load the `plugin-authoring` skill before changing the mod.
 - A mod may hook an event without a matcher only once, so `hooks/register.tsx` holds the shared `session.start`.
 - `$` may only be passed to functions declared at the top of a file.

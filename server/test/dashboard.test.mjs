@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Logs, describeTool, homeOf, hookLabel, projectOf, repoBeside, toolLabel } from '../lib/logs.mjs';
+import { Logs, READING, describeTool, homeOf, hookLabel, projectOf, repoBeside, toolLabel } from '../lib/logs.mjs';
 import { dayStart, stats } from '../lib/stats.mjs';
 import { appLink, liveSessions, liveStatus } from '../lib/live.mjs';
 import { Alerts } from '../lib/alerts.mjs';
@@ -22,6 +22,7 @@ import { Guard, pageOf, proof, readKey } from '../lib/key.mjs';
 import { isOwnPath, linkCommand, soundCommand } from '../lib/system.mjs';
 import { isNewer, VERSION } from '../lib/version.mjs';
 import { createServer as realServer } from '../server.mjs';
+import { createHash } from 'node:crypto';
 
 const KEY = 'a1'.repeat(32);
 let PAGE; // of the newest server
@@ -200,6 +201,31 @@ test('the next start reads only the logs that changed, and counts the same', asy
   for (const odd of ['', '{"version":"1"', 'null', '{"version":"1","projectsDir":"C:/projects"}\n{"name":"x"}', '{"version":"1","projectsDir":"C:/projects"}\n{"messages":[1],"events":[],"picks":[]}']) { await fs.writeFile(memory, odd); assert.equal(out(await start({ rememberBytes: 1e6 })), 119, odd); }
   assert.equal(errors.mock.callCount(), 5, 'it says so');
   await fs.rm(memory); await fs.mkdir(memory); assert.equal(out(await start()), 119, 'where nothing can be kept it works too');
+});
+
+test('an update of the plugin keeps what was read', async (t) => {
+  const { dir } = await setup({ 'projects/p/a.jsonl': [answer('m1', Date.now(), { out: 5 })] }, t), memory = path.join(dir, 'robots/read-logs.jsonl');
+  await new Logs({ root: path.join(dir, 'projects'), projectsDir: 'C:/projects', memory, rememberBytes: 1 }).scan();
+  const kept = await fs.readFile(memory, 'utf8'), told = kept.replace(/(\["m1",[^\]]*?,false,1,)5,/, '$11005,'); // to see who believes it
+  assert.notEqual(told, kept);
+  const today = async (version) => {
+    const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, settingsFile: path.join(dir, 's.json'), crewFile: path.join(dir, 'crew.json'), version });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      for (let i = 0; i < 100; i++) { const d = await (await fetch(`http://127.0.0.1:${server.address().port}/api/stats?days=7`, { headers: PAGE })).json(); if (d.ready) return d.totals.today.output; await new Promise((r) => setTimeout(r, 50)); }
+    } finally { await new Promise((r) => server.close(r)); }
+  };
+  await fs.writeFile(memory, told);
+  assert.deepEqual([await today('0.5.15'), await today('9.0.0')], [1005, 1005]);
+  await fs.writeFile(memory, told.replace(`"version":${READING}`, '"version":"0.5.14"')); // as it was before the file had a number of its own
+  assert.equal(await today('0.5.15'), 5);
+});
+
+// A reading that changed and kept its number would show old numbers for good, so this looks at the code and not at samples of logs.
+test('whoever changes how logs are read thinks of the number of the remembered file', async () => {
+  const code = (await fs.readFile(new URL('../lib/logs.mjs', import.meta.url), 'utf8')).replace(/^\s*(?:\/\*\*|\*|\/\/).*$|\s\/\/ .*$/gm, '').replace(/\s+/g, ' '); // without comments
+  assert.deepEqual([READING, createHash('sha256').update(code).digest('hex').slice(0, 12)], [1, '87fd0c64ef2d'],
+    'server/lib/logs.mjs changed. Would the same log now give other messages, events or picks, or does the remembered file look different? Then raise READING there. Then put both values here.');
 });
 
 test('no logs at all gives an empty page, not an error', async (t) => {

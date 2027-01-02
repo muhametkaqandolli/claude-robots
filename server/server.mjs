@@ -45,12 +45,16 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
   const loaded = fs.readFile(settingsFile, 'utf8').then((t) => { settings.sound = JSON.parse(t).sound === true; }).catch(() => {}) // none yet: quiet
     .then(() => crew.load());
   const sessionsDir = path.join(claudeDir, 'sessions');
-  const running = () => liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins });
+  let list = null; // { at, changes, sessions }
+  /** The sessions as they are now. */
+  const running = () => { list = { at: Date.now(), changes: reports.changes, sessions: liveSessions({ sessionsDir, projectsDir, logs, reports, prs, crew, plugins }) }; return list.sessions; };
+  /** The same list for everyone who only looks, until the next look at the logs, a report with news or a change made here. Whoever decides something asks running(). */
+  const shown = () => (list?.changes === reports.changes && Date.now() - list.at < SCAN_MS ? list.sessions : running());
   /** Where a new session most likely goes: the projects folder, the ones in it, and ~/.claude/mods. */
   const folders = async () => { try { return [projectsDir, ...(await fs.readdir(projectsDir, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => `${projectsDir}/${d.name}`), ...await fs.stat(mods).then(() => [mods], () => [])]; } catch { return []; } };
   /** The sessions and tasks as the pane shows them, each robot with its queue. */
   const state = async () => {
-    const sessions = await running(), tasks = await tasksFor(sessions);
+    const sessions = await shown(), tasks = await tasksFor(sessions);
     const view = (key) => { const q = crew.queues.get(key); return q ? { current: q.current, left: waitingIn(q, tasks.filter((t) => t.robot === key)).length, done: q.past.length, held: heldBy(q, reports.limits(), Date.now())?.resetsAt ?? null, note: q.note ?? (sessions.find((s) => s.key === key)?.asleep ? 'Its session sleeps. Open it within an hour, and it goes on' : null) } : null; };
     /** Its own word on its task, once its turn ended. */
     const said = (s) => (['done', 'resting'].includes(s.state) && !s.asleep ? onTask({ started: crew.started(s.key), queue: crew.queues.get(s.key), robotTasks: tasks.filter((t) => t.robot === s.key) })?.said?.outcome : null);
@@ -84,6 +88,7 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
   const server = http.createServer(async (req, res) => {
     let who = null, body = '';
     const send = (code, type, answer) => {
+      if (req.method === 'POST' && req.url !== '/api/report') list = null; // it may have changed something
       res.writeHead(code, { ...(who === 'mod' && { 'X-Robots-Proof': guard.answer(req.headers['x-robots-nonce'], code, answer ?? '') }), 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'" });
       res.end(answer);
@@ -109,7 +114,7 @@ export function createServer({ key: secret, version = VERSION, quit = null, clau
         const confirms = said.took !== undefined, took = confirms && crew.confirm(said.session, said.took);
         const prompt = confirms ? crew.offer(said.session) : crew.collect(said.session);
         if (prompt && !confirms) { answering++; res.on('close', () => { answering--; }); } // at once: from here on only this answer holds it
-        const key = (took || (prompt && !confirms)) && (await running()).find((s) => s.id === said.session)?.key;
+        const key = (took || (prompt && !confirms)) && (await shown()).find((s) => s.id === said.session)?.key;
         if (key) await crew.took(key); // before the answer is made, which shows it
         return send(200, 'application/json', JSON.stringify({ ...(await live()), today: today.output, folders: await folders(), alerts: alerts.list, sound: settings.sound, prompt: prompt?.text ?? null, promptId: prompt?.id ?? null, outdated: isNewer(said.version, version) }));
       }

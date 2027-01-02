@@ -8,6 +8,8 @@ export class Reports {
   #sessions = new Map();
   #limits = null;
   #samples = { five: [], week: [] };
+  /** Counts the reports that said something new about a session. */
+  changes = 0;
 
   /** Takes a report, or returns false when it isn't one. */
   take(r, now = Date.now()) {
@@ -16,7 +18,9 @@ export class Reports {
     if (r.context != null && !(r.context >= 0 && r.context <= 100)) return false;
     if (r.limits != null && !(Number.isFinite(r.limits.at) && ['five', 'week'].every((k) => r.limits[k] == null || (Number.isFinite(r.limits[k].pct) && Number.isFinite(Date.parse(r.limits[k].resetsAt)))))) return false;
     for (const [id, s] of this.#sessions) if (now - s.t > FRESH_MS) this.#sessions.delete(id);
-    this.#sessions.set(r.session, { t: now, waiting: r.waiting, loadedAt: r.loadedAt ?? 0, context: r.context ?? null });
+    const said = { waiting: r.waiting, loadedAt: r.loadedAt ?? 0, context: r.context ?? null }, { t, ...before } = this.#sessions.get(r.session) ?? {};
+    if (JSON.stringify(said) !== JSON.stringify(before)) this.changes++;
+    this.#sessions.set(r.session, { ...said, t: now });
     if (r.limits && r.limits.at > (this.#limits?.at ?? 0)) this.#keep(r.limits); // sessions learn them at their own last answer: the newest is right
     return true;
   }

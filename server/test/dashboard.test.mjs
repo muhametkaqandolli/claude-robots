@@ -431,6 +431,32 @@ test('only a later version counts as newer', () => {
   assert.match(VERSION, /^\d+\.\d+\.\d+$/);
 });
 
+test('reports share one list of sessions, a change shows at once, and a button looks anew', async (t) => {
+  const file = (pid, id, more) => JSON.stringify({ pid, sessionId: id, cwd: 'C:\\projects\\web-shop', startedAt: 1, status: 'busy', hostSessionId: `local_${id}`, ...more });
+  const { dir } = await setup({ 'sessions/1.json': file(process.pid, 'a'), 'sessions/2.json': file(process.pid, 'b'), 'sessions/3.json': file(process.pid, 'c') }, t), sessionsDir = path.join(dir, 'sessions');
+  const { server } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {}, openInApp: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const post = (what, body) => fetch(`http://127.0.0.1:${server.address().port}/api/${what}`, { method: 'POST', headers: { 'x-robots-mod': '1' }, body: JSON.stringify(body) });
+  const report = async (session, waiting = [], more = {}) => { const r = await (await post('report', { session, waiting, ...more })).json(); return Object.fromEntries(r.sessions.map((s) => [s.id, s])); };
+  for (const id of ['a', 'b', 'c']) await report(id);
+  const looks = t.mock.method(fs, 'readdir'), count = () => looks.mock.calls.filter((c) => c.arguments[0] === sessionsDir).length;
+  const begun = Date.now();
+  for (let i = 0; i < 10; i++) await Promise.all(['a', 'b', 'c'].map((id) => report(id)));
+  const rounds = Math.ceil((Date.now() - begun) / 2000) + 1; // its own look every 2 seconds reads the folder twice
+  assert.ok(count() <= 3 * rounds, `${count()} looks for 30 reports`);
+  // from here on each answer is the next one after the change
+  assert.equal((await report('b', ['Bash'])).b.state, 'needs');
+  assert.equal((await report('a')).b.state, 'needs', 'others see it too');
+  assert.equal((await report('b')).b.state, 'working');
+  assert.equal((await report('c', [], { context: 40 })).c.context, 40);
+  assert.equal((await post('name', { robot: 'local_a', name: 'Ada' })).status, 204);
+  assert.equal((await report('c', [], { context: 40 })).a.name, 'Ada');
+  await fs.rm(path.join(sessionsDir, '1.json')); assert.equal((await post('sound', { on: false })).status, 204);
+  assert.equal((await report('b')).a.asleep, true);
+  await fs.writeFile(path.join(sessionsDir, '1.json'), file(process.pid, 'a')); // it wakes up
+  assert.equal((await post('gone', { robot: 'local_a' })).status, 409, 'a list from before would let it go');
+});
+
 test('a server ends only for a newer mod, never while it hands over a task or when a person started it', async (t) => {
   const { dir } = await setup({ 'robots/board.json': JSON.stringify({ tasks: [{ id: 't1', num: 1, project: 'web-shop', title: 'T1', status: 'todo', rank: 1 }] }),
     'sessions/1.json': JSON.stringify({ pid: process.pid, sessionId: 'app', cwd: 'C:\\projects\\web-shop', startedAt: 1, status: 'idle', hostSessionId: 'local_1' }) }, t);

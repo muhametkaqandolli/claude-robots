@@ -10,7 +10,8 @@ import { Steps } from './steps.mjs';
 export const READING = 1;
 const CHUNK = 8 * 1024 * 1024;
 const REMEMBER_BYTES = 64 * 1024 * 1024; // less is read again as fast as it is remembered
-const LIST_MS = 10_000; // listing every folder costs ten times as much as asking the known logs for their size
+const LIST_MS = 10_000; // how soon a new log is found
+const ALL_MS = 5 * 60_000; // how often every folder is listed and every quiet log looked at: both cost far more than all the rest
 const num = (v) => (Number.isFinite(v) ? v : 0);
 
 export function localDay(ms) {
@@ -96,7 +97,7 @@ async function listAll(dir) {
 }
 
 export class Logs {
-  #names = []; #listedAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
+  #names = new Set(); #listedAt = -Infinity; #allAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
 
   /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next.
    *  `memory`: the file that remembers what was read, and by which `version` of the reading; none without it. */
@@ -114,7 +115,8 @@ export class Logs {
   }
 
   /** Reads what is new. Calls made while one runs share it.
-   *  `first`: ids of running sessions. Their logs are always read, and the others, newest first, only for a while. */
+   *  `first`: ids of running sessions. Their logs are always read, and the others, newest first, only for a while. Once all
+   *  are read, a log that no running session writes to and that was quiet for a while is looked at only every few minutes. */
   scan(now = Date.now(), first = null) {
     this.scanning ??= this.#scan(now, first).finally(() => { this.scanning = null; });
     return this.scanning;
@@ -122,11 +124,15 @@ export class Logs {
 
   async #scan(now, first) {
     const missing = (e) => { if (e.code !== 'ENOENT' && e.code !== 'EBUSY' && !isDenied(e)) throw e; return null; }; // tried again at the next scan
+    const all = !first || !this.ready || now - this.#allAt >= ALL_MS;
     if (now - this.#listedAt >= LIST_MS) {
-      this.#names = (await listAll(this.root).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      const names = (await (all ? listAll(this.root) : this.#listNew(first)).catch((e) => { if (e.code !== 'ENOENT') throw e; return []; })).filter((n) => n.endsWith('.jsonl'));
+      this.#names = new Set(all ? names : [...this.#names, ...names]);
       this.#listedAt = now;
+      if (all) this.#allAt = now;
     }
-    const found = await Promise.all(this.#names.map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
+    const isQuiet = (name) => { const f = this.files.get(path.join(this.root, name)); return f && !first.includes(f.session) && now - f.mtime > ALL_MS; };
+    const found = await Promise.all([...this.#names].filter((name) => all || !isQuiet(name)).map(async (name) => { const file = path.join(this.root, name); return { file, st: await fs.stat(file).catch(missing), ...ownerOf(name) }; }));
     if (!this.#isRecalled) { this.#isRecalled = true; await this.#recall(found.filter((x) => x.st)); }
     const begun = Date.now(), runs = (x) => !!first?.includes(x.session);
     let read = false;
@@ -139,6 +145,14 @@ export class Logs {
     }
     this.ready = true;
     if (this.#memory && this.#unsaved >= this.#rememberBytes) await this.#remember().catch((e) => console.error('Remembering the logs failed:', e.message));
+  }
+
+  /** Where a new log can come up: each project's folder holds those of its sessions, and a running session's own folder those of its helpers. */
+  async #listNew(running) {
+    const list = (dir, how) => fs.readdir(path.join(this.root, dir), how).then((names) => names.map((n) => path.join(dir, n)), () => []); // a file, gone, or not ours to read
+    const inside = (await Promise.all((await fs.readdir(this.root)).map((dir) => list(dir)))).flat();
+    const own = inside.filter((n) => running.includes(path.basename(n)));
+    return [...inside, ...(await Promise.all(own.map((dir) => list(path.join(dir, 'subagents'), { recursive: true })))).flat()];
   }
 
   /** Takes over what an earlier server read from the logs that are still the same. Anything odd about it, and all are read. */

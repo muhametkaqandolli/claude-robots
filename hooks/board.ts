@@ -158,6 +158,23 @@ export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | 
 export const serialize = (tasks: readonly BoardTask[], last = 0, deleted: readonly BoardDeleted[] = []) =>
   JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks, ...(deleted.length ? { deleted } : {}) }, null, 2) + '\n'
 
+/** A task done longer ago stands in a file of its own, so that the board's, which every change writes whole, stays small. */
+const OLD_DAYS = 30
+export const isOld = (t: BoardTask, now: number) => t.status === 'done' && !!t.done_on && t.done_on < dayOf(now - OLD_DAYS * 24 * 3600_000)
+
+/** The file for those, beside the board's. */
+export const oldFile = (board: string) => `${board.replace(/\.json$/i, '')}.done.json`
+
+/** Both files as one board. A task in both counts as the board's own has it, and a deleted one is gone: a session may have stopped between its two writes. */
+export function withOld(tasks: readonly BoardTask[], old: readonly BoardTask[], deleted: readonly BoardDeleted[]): BoardTask[] {
+  const nums = new Set([...tasks, ...deleted.map(d => d.task)].map(t => t.num)), ids = new Set(tasks.map(t => t.id))
+  return [...tasks, ...old.filter(t => !nums.has(t.num)).map(t => {
+    const id = ids.has(t.id) ? slug(t.title, ids) : t.id // a session on a version before 0.5.14 doesn't see it is taken
+    ids.add(id)
+    return id === t.id ? t : { ...t, id }
+  })]
+}
+
 /** How long, and how many, deleted tasks are kept for Undo. */
 const UNDO_MS = 24 * 3600_000
 const UNDO_MAX = 10

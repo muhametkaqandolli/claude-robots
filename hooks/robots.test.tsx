@@ -522,6 +522,12 @@ test('the session tells the queue how its task ended', async ($, on) => {
   expect((await call({ outcome: 'great' }) as any).deny).toBeDefined()
   expect((await $.tool.call({ tool: 'mcp__robots__new_project', name: 'bread-shop', brief: 'Go' } as any) as any).result).toBeDefined()
   expect(sent.decided.pop()).toEqual(['project', { name: 'bread-shop', brief: 'Go' }])
+  const sentBefore = sent.decided.length
+  const long = async (n: number) => JSON.stringify(await $.tool.call({ tool: 'mcp__robots__new_project', name: 'bread-shop', brief: 'x'.repeat(n) } as any))
+  expect(await long(40_000)).toMatch(/The brief has 40000 characters.*at most 4000/) // never cut in silence
+  expect(sent.decided.length).toBe(sentBefore)
+  expect(await long(4000)).toContain('Made')
+  expect(sent.decided.pop()![1].brief.length).toBe(4000)
   expect(sent.decided).toEqual([['outcome', { session: 'me', outcome: 'needs_you', note: 'Which colour?' }], ['outcome', { session: 'me', outcome: 'finished' }]])
 })
 

@@ -1125,11 +1125,18 @@ test('a new project gets its folder, a git repository and a session with the bri
   assert.deepEqual((await (await post('report', { session: 'a', waiting: [] })).json()).folders.map((f) => f.split('/').pop()), ['work', 'old', 'mods']);
   assert.equal((await post('project', { name: 'x1' }, {})).status, 403);
   for (const name of ['', 'a', '../evil', 'a/b', 'C:\\x', 'x'.repeat(41), 5, null]) assert.equal((await post('project', { name })).status, 400, String(name));
+  const refused = async (body, why) => { const r = await post('project', body); assert.equal(r.status, 400, JSON.stringify(body).slice(0, 60)); assert.match(await r.text(), why); };
+  for (const name of ['con', 'NUL', ' Aux ', 'prn', 'com1', 'COM9', 'lpt1']) await refused({ name }, /Windows keeps the name .+ for itself/);
+  await refused({ name: 'long', brief: 'x'.repeat(4001) }, /The brief has 4001 characters.*at most 4000/);
+  await refused({ name: 'long', brief: 5 }, /brief must be text/);
+  assert.deepEqual(await fs.readdir(work), ['old'], 'nothing was made');
   assert.equal((await post('project', { name: 'Old' })).status, 409);
   assert.equal(opened.length, 0);
   assert.equal((await post('project', { name: ' Bread Shop ', brief: 'Sell bread & rolls?' })).status, 200);
   assert.equal(await fs.readFile(path.join(work, 'bread-shop/.git/HEAD'), 'utf8'), 'ref: refs/heads/main\n');
   assert.deepEqual([opened[0].searchParams.get('folder'), opened[0].searchParams.get('q')], [path.join(dir, 'work', 'bread-shop'), 'Sell bread & rolls?']);
+  assert.equal((await post('project', { name: 'console', brief: ` ${'x'.repeat(4000)}\n` })).status, 200);
+  assert.equal(opened[1].searchParams.get('q').length, 4000);
 });
 
 test('the first new project makes the projects folder too', async (t) => {

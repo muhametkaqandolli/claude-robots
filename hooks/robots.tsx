@@ -70,6 +70,7 @@ const QUEUE = {
   },
 }
 
+const BRIEF_MAX = 4000 // the same as in server/server.mjs
 const PROJECT_TOOL = 'mcp__robots__new_project'
 const PROJECT = {
   name: 'new_project',
@@ -418,9 +419,12 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: PROJECT_TOOL }, async ($, e) => {
-    const { name, brief } = e as unknown as { name?: string; brief?: string }
+    const said = e as unknown as { name?: string; brief?: string }
+    const name = said.name, brief = typeof said.brief === 'string' ? said.brief.trim() : said.brief
+    // here too: the server doesn't even read a much longer one
+    if (brief && brief.length > BRIEF_MAX) return { deny: `The brief has ${brief.length} characters, and there is room for at most ${BRIEF_MAX}. Make it shorter; the name is fine.` }
     try {
-      const { ok, text } = await post($, 'project', { name, brief: typeof brief === 'string' ? brief.slice(0, 4000) : brief })
+      const { ok, text } = await post($, 'project', { name, brief })
       return ok ? { result: `Made ${text}. A new session there is open in the app with your brief filled in: the user confirms the folder and sends it. The work goes on there, not here.` } : { deny: text }
     } catch {
       return { deny: 'The dashboard server does not answer. Open the Robots pane, which starts it.' }

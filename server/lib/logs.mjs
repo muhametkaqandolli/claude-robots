@@ -6,6 +6,8 @@ import { projectName } from './crew.mjs';
 import { prLink } from './prs.mjs';
 import { Steps } from './steps.mjs';
 
+/** Which way of reading the remembered file came from. Raise it when the same log would now give other messages, events or picks, or the file looks different: then all logs are read once more. */
+export const READING = 1;
 const CHUNK = 8 * 1024 * 1024;
 const REMEMBER_BYTES = 64 * 1024 * 1024; // less is read again as fast as it is remembered
 const LIST_MS = 10_000; // listing every folder costs ten times as much as asking the known logs for their size
@@ -114,8 +116,8 @@ export class Logs {
   #names = []; #listedAt = -Infinity; #memory; #version; #rememberBytes; #unsaved = 0; #isRecalled = false;
 
   /** `sliceMs`: how long one scan with `first` reads before it leaves the rest to the next.
-   *  `memory`: the file that remembers what was read, as `version` of this reader understood it; none without it. */
-  constructor({ root, projectsDir, sliceMs = 1000, memory = null, version = null, rememberBytes = REMEMBER_BYTES }) {
+   *  `memory`: the file that remembers what was read, and by which `version` of the reading; none without it. */
+  constructor({ root, projectsDir, sliceMs = 1000, memory = null, version = READING, rememberBytes = REMEMBER_BYTES }) {
     this.#memory = memory; this.#version = version; this.#rememberBytes = rememberBytes;
     this.sliceMs = sliceMs;
     this.root = root;

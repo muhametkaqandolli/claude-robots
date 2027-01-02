@@ -12,9 +12,10 @@ import { Alerts } from '../lib/alerts.mjs';
 import { runsOutAt } from '../lib/forecast.mjs';
 import { finish, heldBy, newQueue, outcome, queuePrompt, runAnyway, step, waitingIn } from '../lib/queue.mjs';
 import { Plugins } from '../lib/reload.mjs';
-import { homeProject, lane, parseBoard, resolvePath } from '../../hooks/board.ts';
+import { homeProject, lane, parseBoard } from '../../hooks/board.ts';
+import { resolvePath, titleOf } from '../../shared/rules.mjs';
 import { startCommand } from '../../hooks/system.ts';
-import { Crew, fits, goOnPrompt, nowOf, taskPrompt, titleOf } from '../lib/crew.mjs';
+import { Crew, fits, goOnPrompt, nowOf, taskPrompt } from '../lib/crew.mjs';
 import { Prs, branchOf, prLink, verdict } from '../lib/prs.mjs';
 import { Steps } from '../lib/steps.mjs';
 import { Reports } from '../lib/reports.mjs';
@@ -224,7 +225,7 @@ test('an update of the plugin keeps what was read', async (t) => {
 // A reading that changed and kept its number would show old numbers for good, so this looks at the code and not at samples of logs.
 test('whoever changes how logs are read thinks of the number of the remembered file', async () => {
   const code = (await fs.readFile(new URL('../lib/logs.mjs', import.meta.url), 'utf8')).replace(/^\s*(?:\/\*\*|\*|\/\/).*$|\s\/\/ .*$/gm, '').replace(/\s+/g, ' '); // without comments
-  assert.deepEqual([READING, createHash('sha256').update(code).digest('hex').slice(0, 12)], [1, '87fd0c64ef2d'],
+  assert.deepEqual([READING, createHash('sha256').update(code).digest('hex').slice(0, 12)], [1, 'cf27349a1ba8'],
     'server/lib/logs.mjs changed. Would the same log now give other messages, events or picks, or does the remembered file look different? Then raise READING there. Then put both values here.');
 });
 
@@ -505,7 +506,7 @@ test('a real old server makes room for a newer one, and that one stays when an o
   const port = await new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
   const start = async (version) => { // as the mod starts it
     const root = path.join(dir, version);
-    await fs.cp(new URL('server', here), path.join(root, 'server'), { recursive: true });
+    for (const part of ['server', 'shared']) await fs.cp(new URL(part, here), path.join(root, part), { recursive: true });
     await fs.mkdir(path.join(root, '.claude-plugin')); await fs.writeFile(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version }));
     await fs.symlink(root, `${root}-link`, 'junction'); // a plugin folder can be a link
     const child = spawn(process.execPath, [path.join(`${root}-link`, 'server', 'server.mjs'), '--port', String(port), '--idle-exit', '10'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -834,15 +835,16 @@ test('a session is outdated once a plugin it loaded changes', async (t) => {
     'settings.json': JSON.stringify({ enabledPlugins: { 'off@local': false } }),
     'market/.claude-plugin/marketplace.json': JSON.stringify({ plugins: [{ name: 'mine', source: './mine' }] }),
     'market/mine/hooks/a.ts': 'x', 'market/mine/hooks/a.test.ts': 'x', 'market/mine/README.md': 'x', 'market/mine/server/s.mjs': 'x', 'market/mine/.claude-plugin/types/b/index.d.ts': 'x',
-    'market/mine/.git/x/a.json': 'x', 'market/mine/node_modules/b/c.js': 'x', 'market/mine/main.js': 'x',
+    'market/mine/.git/x/a.json': 'x', 'market/mine/node_modules/b/c.js': 'x', 'market/mine/main.js': 'x', 'market/mine/shared/b.mjs': 'x',
   }, t);
   await fs.writeFile(path.join(dir, 'plugins/known_marketplaces.json'), JSON.stringify({ local: { source: { source: 'directory', path: path.join(dir, 'market') } }, web: { source: { source: 'github' } } }));
-  await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8); await fs.utimes(path.join(dir, 'market/mine/main.js'), 7, 7);
+  await fs.utimes(path.join(dir, 'market/mine/hooks/a.ts'), 8, 8); await fs.utimes(path.join(dir, 'market/mine/main.js'), 7, 7); await fs.utimes(path.join(dir, 'market/mine/shared/b.mjs'), 7, 7);
   const p = new Plugins(dir), lists = t.mock.method(fs, 'readdir');
   assert.deepEqual([...await p.changed(NOW)], [['mine', 8000], ['far', 5000]], 'tests, the README, its server and the engine\'s own types do not count');
   const listed = lists.mock.calls.map(({ arguments: [at, how] }) => [path.relative(path.join(dir, 'market/mine'), at), !!how?.recursive]); lists.mock.restore();
   assert.deepEqual(listed.filter(([at, all]) => /^(\.git|node_modules|server)/.test(at) || (at === '' && all)), [], 'big folders that no session loads are not even listed');
   await fs.utimes(path.join(dir, 'market/mine/main.js'), 9, 9); assert.equal((await new Plugins(dir).changed(NOW)).get('mine'), 9000, 'a file beside the folders counts');
+  await fs.utimes(path.join(dir, 'market/mine/shared/b.mjs'), 10, 10); assert.equal((await new Plugins(dir).changed(NOW)).get('mine'), 10000, 'and one the mod shares with its server'); await fs.utimes(path.join(dir, 'market/mine/shared/b.mjs'), 7, 7);
   assert.deepEqual([await p.since(4000, NOW), await p.since(5000, NOW), await p.since(8000, NOW)], [['far', 'mine'], ['mine'], []]);
   const both = new Plugins(dir); assert.deepEqual((await Promise.all([both.since(4000, NOW), both.since(4000, NOW)]))[1], ['far', 'mine'], 'asked while it still looks');
   assert.deepEqual(await new Plugins(path.join(dir, 'nothing')).since(0), []);

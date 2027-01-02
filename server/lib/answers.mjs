@@ -4,18 +4,19 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fits, goOnPrompt, onTask, OUTCOMES, REVIEWS, reviewPrompt, taskPrompt } from './crew.mjs';
+import { fits, goOnPrompt, onTask, OUTCOMES, reviewPrompt, taskPrompt } from './crew.mjs';
 import { finish, newQueue, outcome as queueOutcome, runAnyway, tightLimit, waitingIn } from './queue.mjs';
 import { stats as statsOf } from './stats.mjs';
 import { isOwnPath } from './system.mjs';
 import { isNewer } from './version.mjs';
 import { robotFile, STATES } from '../public/robot.js';
+import { BRIEF_MAX, REVIEWS } from '../../shared/rules.mjs';
 
+const ANGLES = REVIEWS.map(([angle]) => angle);
 const PAGE = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/robot.js': ['robot.js', 'text/javascript'], '/robot.css': ['robot.css', 'text/css'], '/style.css': ['style.css', 'text/css'] };
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const SKILL = path.join(PUBLIC, '..', '..', 'skills', 'review-project', 'SKILL.md').replaceAll('\\', '/');
 const RESERVED = /^(con|prn|aux|nul|(com|lpt)\d)$/; // on a Mac too: the project may come to a Windows computer later
-const BRIEF_MAX = 4000; // the same as in hooks/robots.tsx
 
 const live = async ({ logs, reports, robots }) => { const limits = reports.limits(); return { ready: logs.ready, ...(await robots.state()), limits, tight: tightLimit(limits) }; };
 /** Where a new session most likely goes: the projects folder, the ones in it, and ~/.claude/mods. */
@@ -89,7 +90,7 @@ export async function gone({ crew, robots }, { json, send }) {
 /** Review: asks a robot to look for to-dos in its project. */
 export async function review({ crew, reports, robots }, { json, send }) {
   const { robot: key, angle } = json() ?? {}, robot = (await robots.running()).find((s) => s.key === key);
-  if (!robot || !REVIEWS.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${REVIEWS.join(', ')}.`);
+  if (!robot || !ANGLES.includes(angle)) return send(400, 'text/plain', `Needs a robot and one of ${ANGLES.join(', ')}.`);
   if (robot.asleep || reports.waiting(robot.id) === null) return send(409, 'text/plain', 'Its session is not listening. Open it first.');
   if (robot.state === 'working' || robot.state === 'needs' || crew.queues.has(key)) return send(409, 'text/plain', 'It is busy. Try again when it is done.');
   if (!robot.home) return send(409, 'text/plain', 'It runs in no project folder, so its finds would have no board.');

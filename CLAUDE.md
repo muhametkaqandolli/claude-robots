@@ -6,7 +6,7 @@ What it does and where things are: [README.md](README.md). Rules for changing it
 - No fixed paths: `placeFrom` in `shared/rules.mjs` finds the folders, for the mod and the server.
 - A rule that both the mod and the server go by stands once, in `shared/rules.mjs`, without Node and without `$`.
 - Push a branch, open its pull request and merge it once the check on GitHub is green, without asking: the owner said yes to that for good. Never push to `main` directly, and never publish (make the repo public, a release) unless the owner asks for it.
-- A pull request is tested on Windows only. Before merging a change to what differs between the systems (`hooks/system.ts`, `hooks/place.ts`, `server/lib/system.mjs`, `place.mjs`, `key.mjs`, how the server starts, the workflow) run `gh workflow run tests.yml --ref <branch>` and wait for the Mac too. Before a release, and before the next change is merged, look that the last run on `main` is not red: `gh run list --branch main --limit 1`.
+- A pull request is tested on Windows only. Before merging a change to what differs between the systems (`placeFrom` in `shared/rules.mjs`, `hooks/system.ts`, `hooks/place.ts`, `server/lib/system.mjs`, `place.mjs`, `key.mjs`, how the server starts, the workflow) run `gh workflow run tests.yml --ref <branch>` and wait for the Mac too. Before a release, and before the next change is merged, look that the last run on `main` is not red: `gh run list --branch main --limit 1`.
 - Load the `plugin-authoring` skill before changing the mod.
 - A mod may hook an event without a matcher only once, so `hooks/register.tsx` holds the shared `session.start`.
 - `$` may only be passed to functions declared at the top of a file.

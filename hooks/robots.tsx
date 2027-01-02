@@ -70,7 +70,7 @@ const QUEUE = {
   },
 }
 
-const BRIEF_MAX = 4000 // the same as in server/server.mjs
+const BRIEF_MAX = 4000 // the same as in server/lib/answers.mjs
 const PROJECT_TOOL = 'mcp__robots__new_project'
 const PROJECT = {
   name: 'new_project',

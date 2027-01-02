@@ -11,7 +11,7 @@ const modelName = (m) => m?.replace(/^claude-/, '').replace(/-\d{8}$/, '').repla
 // ---- the page's key, from the link the Robots pane opens: it shows whose dashboard this is, until the server stops
 
 if (/^#[0-9a-f]{64}$/.test(location.hash)) { localStorage.setItem('key', location.hash.slice(1)); history.replaceState(null, '', '/'); }
-const ask = (url, more) => fetch(url, { ...more, headers: { 'x-robots-page': localStorage.getItem('key') ?? '' } });
+const ask = (url, more) => fetch(url, { ...more, headers: { 'x-robots-page': localStorage.getItem('key') ?? '', ...(document.hidden && { 'x-robots-hidden': '1' }) } });
 
 // ---- choices, remembered on this computer
 
@@ -90,16 +90,20 @@ function drawRobots(sessions, tasks) {
   document.title = need ? `(${need}) Claude dashboard` : 'Claude dashboard';
 }
 
+let liveTimer;
+/** Every 2 seconds, and in a hidden tab, where only the title can be seen, every 30. */
+const liveAgain = () => { clearTimeout(liveTimer); liveTimer = setTimeout(loadLive, document.hidden ? 30_000 : 2000); };
 async function loadLive() {
+  clearTimeout(liveTimer);
   try {
     const r = await ask('/api/live');
-    if (r.status === 403) { $('now-sum').textContent = 'To see your dashboard, press "Open the dashboard" in the Robots pane. That is needed again each time the server has started.'; setTimeout(loadLive, 2000); return; }
+    if (r.status === 403) { $('now-sum').textContent = 'To see your dashboard, press "Open the dashboard" in the Robots pane. That is needed again each time the server has started.'; liveAgain(); return; }
     const live = await r.json();
     drawRobots(live.sessions, live.tasks);
     const when = (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
     $('limits').textContent = live.limits ? `Plan: ${[['5 hours', live.limits.five], ['week', live.limits.week]].filter(([, w]) => w).map(([n, w]) => `${n} ${Math.round(w.pct)}% (${w.runsOutAt ? `at this pace it runs out ${when(w.runsOutAt)}, ` : ''}resets ${when(w.resetsAt)})`).join(', ')}` : '';
   } catch { $('now-sum').textContent = 'The dashboard server has stopped. Start it again to go on.'; }
-  setTimeout(loadLive, 2000);
+  liveAgain();
 }
 
 // ---- the numbers
@@ -115,8 +119,10 @@ async function loadStats() {
     if (days !== view.days) return; // another period was chosen meanwhile
     data = d; drawStats();
   } catch {} // the live part says it
-  timer = setTimeout(loadStats, data?.ready ? 20_000 : 1000);
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(loadStats, data?.ready ? 20_000 : 1000);
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadLive(); loadStats(); } });
 
 function drawStats() {
   if (!data) return;

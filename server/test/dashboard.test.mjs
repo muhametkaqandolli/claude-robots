@@ -143,6 +143,32 @@ test('known logs are read every round, new ones are looked for every 10 seconds,
   assert.equal(today(), 307, 'the new one is found');
 });
 
+test('a quiet log is looked at every few minutes, and everything that runs, is new or was just written at once', async (t) => {
+  const { dir, logs } = await setup({ 'projects/p/run.jsonl': [answer('m1', NOW, { out: 1 })], 'projects/p/quiet.jsonl': [answer('m2', NOW, { out: 2 })], 'projects/p/ended.jsonl': [answer('m3', NOW, { out: 4 })] }, t);
+  const today = () => stats(logs, { now: NOW }).totals.today.output, at = Date.now(), file = (name) => path.join(dir, 'projects', name);
+  const write = async (name, id, out) => { await fs.mkdir(path.dirname(file(name)), { recursive: true }); await fs.appendFile(file(name), answer(id, NOW, { out }) + '\n'); };
+  await fs.utimes(file('p/quiet.jsonl'), 1, 1);
+  await logs.scan(at + 11_000, ['run']); assert.equal(today(), 7); // the first look at all of them
+  const looks = t.mock.method(fs, 'stat'), lists = t.mock.method(fs, 'readdir');
+  await write('p/run.jsonl', 'm4', 8); await write('p/ended.jsonl', 'm5', 16); await write('p/quiet.jsonl', 'm6', 32);
+  await write('p/new.jsonl', 'm7', 64); await write('other/first.jsonl', 'm8', 128); await write('p/run/subagents/deep/agent-1.jsonl', 'm9', 256); await write('p/run/tool-results/x.jsonl', 'm10', 512);
+  await logs.scan(at + 13_000, ['run']);
+  assert.equal(today(), 7 + 8 + 16, 'what runs or was just written, the others not'); assert.equal(lists.mock.callCount(), 0);
+  await logs.scan(at + 21_000, ['run']);
+  assert.equal(today(), 31 + 64 + 128 + 256, 'a new session, a new project and a new helper, after 10 seconds as before');
+  assert.deepEqual(lists.mock.calls.filter((c) => c.arguments[1]?.recursive).map((c) => path.relative(dir, c.arguments[0])), [path.join('projects', 'p', 'run', 'subagents')], 'only a running session is searched deeper');
+  assert.equal(looks.mock.calls.some((c) => path.basename(c.arguments[0]) === 'quiet.jsonl'), false);
+  await logs.scan(at + 11_000 + 5 * 60_000, ['run']);
+  assert.equal(today(), 479 + 32 + 512, 'in the end everything counts');
+});
+
+test('a page in a hidden tab gets its answer and keeps no server running', async (t) => {
+  const { dir } = await setup({}, t), { server, idleFor } = createServer({ claudeDir: dir, projectsDir: 'C:/projects', play: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); t.after(() => server.close());
+  const ask = async (more) => { await new Promise((r) => setTimeout(r, 120)); const r = await fetch(`http://127.0.0.1:${server.address().port}/api/live`, { headers: { ...PAGE, ...more } }); return [r.status, idleFor() < 100]; };
+  assert.deepEqual([await ask({ 'x-robots-hidden': '1' }), await ask({})], [[200, false], [200, true]]);
+});
+
 test('a log or a folder of logs this account may not read is skipped, the rest is read, and it counts once it may', async (t) => {
   const line = (id) => answer(id, NOW) + '\n';
   const { dir } = await setup({ 'projects/a/good.jsonl': line('m1'), 'projects/a/shut.jsonl': line('m2'), 'projects/b/shut/x.jsonl': line('m3'), 'projects/b/y.jsonl': line('m4'), 'projects/c/z.jsonl': line('m5') }, t);
@@ -226,7 +252,7 @@ test('an update of the plugin keeps what was read', async (t) => {
 // A reading that changed and kept its number would show old numbers for good, so this looks at the code and not at samples of logs.
 test('whoever changes how logs are read thinks of the number of the remembered file', async () => {
   const code = (await fs.readFile(new URL('../lib/logs.mjs', import.meta.url), 'utf8')).replace(/^\s*(?:\/\*\*|\*|\/\/).*$|\s\/\/ .*$/gm, '').replace(/\s+/g, ' '); // without comments
-  assert.deepEqual([READING, createHash('sha256').update(code).digest('hex').slice(0, 12)], [1, 'cf27349a1ba8'],
+  assert.deepEqual([READING, createHash('sha256').update(code).digest('hex').slice(0, 12)], [1, 'bffe90653f37'],
     'server/lib/logs.mjs changed. Would the same log now give other messages, events or picks, or does the remembered file look different? Then raise READING there. Then put both values here.');
 });
 

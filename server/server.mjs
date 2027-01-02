@@ -52,7 +52,7 @@ async function handle(server, req, res) {
     if (req.method === 'POST') body = await bodyOf(req);
     if (body === null) return send(413, 'text/plain', 'Too long.');
     who = server.guard.who(req, body);
-    if (who) server.lastAsked = Date.now();
+    if (who && !req.headers['x-robots-hidden']) server.lastAsked = Date.now(); // a page in a hidden tab keeps no server running
     // Every route that tells or does something is only for this account's own mod, and some for its dashboard page.
     const forPage = url.pathname === '/api/open' ? req.headers.origin === `http://${req.headers.host}` : req.method === 'GET';
     if ((req.method === 'POST' || url.pathname.startsWith('/api/')) && who !== 'mod' && !(who === 'page' && forPage)) return send(403, 'text/plain', 'Only from the robots mod or its dashboard page.');

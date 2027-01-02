@@ -69,7 +69,8 @@ Names and to-dos are edited in the Robots pane; the website only shows them. Bot
 - **Edit:** open a task in the Tasks pane and press Edit to change its title, note, priority or impact. If another session changed the same words meanwhile, Save says so first.
 - **Labels and order:** to-dos carry a priority and an impact (`high`, `medium`, `low`) and come in that order, in both panes and in the queue; one without labels counts as medium.
 - **Take back:** puts a given to-do back in the list; not while its robot works on it. It also comes back when its robot is gone, but stays with one that sleeps.
-- **Remove:** takes a to-do off the board for good, after a second press; not while its robot works on it.
+- **Remove:** takes a to-do off the board, after a second press; not while its robot works on it.
+- **Undo:** the last deleted task shows in both panes with an Undo button, also when a session deleted it. It comes back as it was, with its number, but no robot has it any more. The board file keeps the last 10 for a day; older ones go with the next change. A session that still runs a version before 0.5.7 drops them when it writes.
 - **You are here:** the robot of the session you have open comes first, with a white frame.
 - **Started in the session itself:** type "Start #206" in a session and the task goes to its robot as soon as the session moves it to doing on the board. The server sees that in the session's log. Only for a task of that session's project, and a task you take back by hand stays taken back. (`pick` in `server/lib/crew.mjs`.)
 - **Why a robot stopped:** a session started with Start reports it at the end of its turn (the mod's tool `queue_task`): waiting for something, needs your answer, or finished. The card shows the reason and Open instead of Continue; the word is dropped once the session works again. Without a report the card says "Stopped, your turn", and Continue asks the session to go on, not to start over.

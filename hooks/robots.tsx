@@ -5,7 +5,8 @@ import { IMPACT, INK, PRIORITY, SCENE, stateDot, TASK, taskIcon, TYPING } from '
 import { readPlace } from './place'
 import { proof } from './proof'
 import { pageCommand, startCommand } from './system'
-import { removeTask } from './tasks'
+import { undoable } from './board'
+import { removeTask, undo } from './tasks'
 import type { RobotAlert, RobotLevel, RobotLimit, RobotPr, RobotSession, RobotState, RobotTask, RobotView } from '../types'
 
 const URL_ = 'http://127.0.0.1:4600'
@@ -37,6 +38,7 @@ const ELSEWHERE = 'elsewhere' // the pick that leaves the folder to the app's ow
 const openingAtom = atom({ plugin: 'robots', key: 'opening' } as const, false)
 const reviewingAtom = atom({ plugin: 'robots', key: 'reviewing' } as const, null)
 const removingAtom = atom({ plugin: 'robots', key: 'removing' } as const, null)
+const deletedAtom = atom({ plugin: 'robots', key: 'deleted' } as const, []) // the board's, as in tasks.tsx: the engine wants it declared in each file
 const closingAtom = atom({ plugin: 'robots', key: 'closing' } as const, null)
 
 const NAME: Record<RobotState, string> = { working: 'Working', needs: 'Needs you', done: 'Done, your turn', failed: 'Failed', resting: 'Resting' }
@@ -331,7 +333,7 @@ async function decide($: EngineInterface, what: 'name' | 'assign' | 'start' | 'n
   }
 }
 
-/** Takes a to-do off the board for good. */
+/** Takes a to-do off the board. */
 async function takeOff($: EngineInterface, num: number) {
   try {
     await removeTask($, num)
@@ -493,6 +495,7 @@ export const register: Register = on => {
     const starting = await read($, startingAtom)
     const open = await read($, openAtom)
     const tight = view?.tight ?? null
+    const gone = undoable(await read($, deletedAtom), now)[0]?.task
     const Select = 'Select' in table ? table.Select : undefined
     const Input = 'Input' in table ? table.Input : undefined
     if (!view) return <Box><Text dimColor>{problem ?? 'Looking for your sessions…'}</Text></Box>
@@ -508,12 +511,12 @@ export const register: Register = on => {
     const chip = (level: RobotLevel | null, of: string, inks: Record<RobotLevel, string>) => level && (
       <Box borderStyle="round" borderColor={`${inks[level]}66`} backgroundColor={`${inks[level]}26`} paddingX={0.8} paddingY={0}><Text size="caption" weight="medium">{level.charAt(0).toUpperCase() + level.slice(1)} {of}</Text></Box>
     )
-    /** Asks once more, as a removed to-do does not come back. */
+    /** Asks once more, as ✕ is easily hit by mistake. */
     const sure = (t: RobotTask) => removing === t.num && (
       <Box flexDirection="column" gap={0.3} paddingLeft={2}>
-        <Text color="warning" wrap="wrap">Remove #{t.num} from the board? This can't be undone.</Text>
+        <Text color="warning" wrap="wrap">Remove #{t.num} from the board? You can undo it for a day.</Text>
         <Box gap={1}>
-          <Button key={`gone:${t.num}`} label={`Remove #${t.num} for good`} onPress={() => void (async () => {
+          <Button key={`gone:${t.num}`} label={`Really remove #${t.num}`} onPress={() => void (async () => {
             await update($, removingAtom, () => null)
             await takeOff($, t.num)
           })()}>Remove</Button>
@@ -754,6 +757,15 @@ export const register: Register = on => {
               )
             })}
             {list.length > FEW && <Button key="all" plain dimColor onPress={() => void update($, showAllAtom, all => !all)}>{showAll ? 'Show fewer' : `Show all ${list.length}`}</Button>}
+          </Box>
+        )}
+        {gone && (
+          <Box gap={1} alignItems="center" justifyContent="space-between">
+            <Text dimColor wrap="truncate-end">Removed: #{gone.num} {gone.title} ({gone.project})</Text>
+            <Box flexShrink={0}><Button key={`undo:${gone.num}`} label={`Undo removing #${gone.num}`} onPress={() => void (async () => {
+              await undo($, gone.num)
+              await report($)
+            })()}>Undo</Button></Box>
           </Box>
         )}
         <Box flexDirection="column">

@@ -1,4 +1,4 @@
-import type { BoardEffect, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
+import type { BoardDeleted, BoardEffect, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
 
 export const STATUSES: readonly BoardStatus[] = ['todo', 'doing', 'waiting', 'done']
 export const KINDS: readonly BoardKind[] = ['feature', 'fix', 'question', 'setup']
@@ -112,14 +112,24 @@ export function normalize(raw: unknown): BoardTask[] {
 }
 
 /** The board's tasks and the last number it gave, which may be that of a task deleted since. Throws on a file it does not understand. */
-export function readBoard(text: string): { tasks: BoardTask[]; last: number } {
+export function readBoard(text: string): { tasks: BoardTask[]; last: number; deleted: BoardDeleted[] } {
   const data: unknown = JSON.parse(text)
-  const { version = 1, tasks: raw, last: said } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown }
+  const { version = 1, tasks: raw, last: said, deleted } = (Array.isArray(data) ? { tasks: data } : (data ?? {})) as { version?: unknown; tasks?: unknown; last?: unknown; deleted?: unknown }
   if (version !== 1) throw new Error('It is in a format this version does not know.')
   const last = Number.isSafeInteger(said) ? (said as number) : 0 // none in a board from before it was kept
   const tasks = numbered(normalize(raw), last)
-  return { tasks, last: lastNum(tasks, last) }
+  return { tasks, last: lastNum(tasks, last), deleted: asDeleted(deleted) }
 }
+
+/** Unlike a task on the board, a deleted one that makes no sense is left out. */
+const asDeleted = (raw: unknown): BoardDeleted[] => (Array.isArray(raw) ? raw : []).flatMap(x => {
+  try {
+    const [task] = normalize([x?.task])
+    return task?.num && Number.isFinite(x.at) ? [{ task, at: x.at as number }] : []
+  } catch {
+    return []
+  }
+})
 
 export const parseBoard = (text: string) => readBoard(text).tasks
 
@@ -145,7 +155,29 @@ export function findTask(tasks: readonly BoardTask[], key: string): BoardTask | 
 }
 
 /** `last`: the last number the board gave, from readBoard, so that a deleted task's number is never given again. */
-export const serialize = (tasks: readonly BoardTask[], last = 0) => JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks }, null, 2) + '\n'
+export const serialize = (tasks: readonly BoardTask[], last = 0, deleted: readonly BoardDeleted[] = []) =>
+  JSON.stringify({ version: 1, last: lastNum(tasks, last), tasks, ...(deleted.length ? { deleted } : {}) }, null, 2) + '\n'
+
+/** How long, and how many, deleted tasks are kept for Undo. */
+const UNDO_MS = 24 * 3600_000
+const UNDO_MAX = 10
+
+/** What Undo can bring back after a change: what the change took away comes first, what it brought back goes. */
+export function trash(before: readonly BoardTask[], after: readonly BoardTask[], deleted: readonly BoardDeleted[], now: number): BoardDeleted[] {
+  const there = new Set(after.map(t => t.num))
+  const gone = before.filter(t => !there.has(t.num)).map(task => ({ task, at: now }))
+  return [...gone, ...undoable(deleted, now).filter(d => !there.has(d.task.num))].slice(0, UNDO_MAX)
+}
+
+export const undoable = (deleted: readonly BoardDeleted[], now: number) => deleted.filter(d => now - d.at < UNDO_MS)
+
+/** Puts a deleted task back as it was, with its number; only its id changes if another task took it meanwhile. */
+export function restoreTask(tasks: readonly BoardTask[], deleted: readonly BoardDeleted[], num: number): BoardTask[] {
+  const task = deleted.find(d => d.task.num === num)?.task
+  if (!task || tasks.some(t => t.num === num)) return [...tasks]
+  const ids = new Set(tasks.map(t => t.id))
+  return [...tasks, ids.has(task.id) ? { ...task, id: slug(task.title, ids) } : task]
+}
 
 const weight = (v: BoardLevel | null) => LEVELS.indexOf(v ?? 'medium') // no label counts as medium
 

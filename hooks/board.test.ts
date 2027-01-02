@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, normalize, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, serialize, updateTask } from './board'
+import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, normalize, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -67,7 +67,28 @@ test('the number of a deleted task is never given again', () => {
   expect(readBoard(serialize([], 10)).last).toBe(10) // also with nothing left
   expect(readBoard('{"last":9,"tasks":[{"id":"a","title":"A"}]}').tasks[0]?.num).toBe(10) // one typed into the file by hand
   for (const odd of ['"x"', '-3', '1.5', 'null', '1e300']) expect(readBoard(`{"last":${odd},"tasks":[{"id":"a","title":"A","num":4}]}`).last).toBe(4)
-  for (const empty of ['[]', '{"tasks":[]}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0 })
+  for (const empty of ['[]', '{"tasks":[]}']) expect(readBoard(empty)).toEqual({ tasks: [], last: 0, deleted: [] })
+})
+
+test('a deleted task is kept for a day, the last 10 of them, and comes back as it was', () => {
+  const DAY = 24 * 3600_000, { tasks } = readBoard(BOARD), [first, ...rest] = tasks
+  const gone = trash(tasks, rest, [], 1000)
+  expect(gone).toEqual([{ task: first!, at: 1000 }])
+  const file = readBoard(serialize(rest, 99, gone))
+  expect([file.tasks, file.last, file.deleted]).toEqual([rest, 99, gone])
+  const back = restoreTask(rest, file.deleted, first!.num)
+  expect(back).toEqual([...rest, first!])
+  expect(trash(rest, back, gone, 2000)).toEqual([]) // brought back: nothing to undo
+  expect(restoreTask(back, gone, first!.num)).toEqual(back) // not twice
+  expect(restoreTask(rest, [], first!.num)).toEqual(rest)
+  const other = [{ ...rest[0]!, id: first!.id }]
+  const ids = restoreTask(other, gone, first!.num).map(t => t.id)
+  expect(new Set(ids).size).toBe(2) // its id was taken meanwhile
+  expect([undoable(gone, 1000 + DAY - 1).length, undoable(gone, 1000 + DAY).length, trash(rest, rest, gone, 1000 + DAY).length]).toEqual([1, 0, 0])
+  const many = Array.from({ length: 12 }, (_, i) => ({ task: { ...first!, num: 100 + i }, at: 1000 }))
+  const kept = trash(tasks, rest, many, 1000)
+  expect([kept.length, kept[0]!.task.num]).toEqual([10, first!.num])
+  for (const odd of ['"x"', '{}', '[null,{},{"at":1},{"task":{"id":"a"},"at":1},{"task":{"id":"a","num":3},"at":"x"}]']) expect(readBoard(`{"tasks":[],"deleted":${odd}}`).deleted).toEqual([]) // never in the board's way
 })
 
 test('typed prefixes set the kind', () => {

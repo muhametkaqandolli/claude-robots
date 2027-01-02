@@ -71,8 +71,6 @@ declare module 'claude-code' {
       view: RobotView | null
       /** Why there is no fresh view, in words for the pane; null while there is. */
       problem: string | null
-      /** Pictures by "state project", as the server drew them. */
-      art: Record<string, string>
       me: string
       /** The robot being named. */
       naming: string | null

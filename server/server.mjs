@@ -24,7 +24,7 @@ const SCAN_MS = 2000;
 /** Every route and who answers it. A test reads the names here, and asks each one without the key. */
 const POST = { '/api/report': answers.report, '/api/quit': answers.quit, '/api/name': answers.name, '/api/assign': answers.assign, '/api/start': answers.start, '/api/gone': answers.gone, '/api/review': answers.review,
   '/api/queue': answers.queue, '/api/outcome': answers.outcome, '/api/new': answers.newIn, '/api/project': answers.project, '/api/sound': answers.sound, '/api/open': answers.open };
-const GET = { '/api/hello': answers.hello, '/api/page': answers.pageKey, '/api/live': answers.liveNow, '/api/stats': answers.stats, '/robot.svg': answers.drawing };
+const GET = { '/api/hello': answers.hello, '/api/page': answers.pageKey, '/api/live': answers.liveNow, '/api/stats': answers.stats };
 
 /** The body of a small request; null when it is too long. */
 async function bodyOf(req) {

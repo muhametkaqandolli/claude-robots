@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { addTask, bar, describe, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, normalize, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask } from './board'
+import { addTask, bar, describe, describeOthers, describeProjects, describeTask, diffEffects, findTask, homeProject, lane, nextUp, normalize, oneLine, parseBoard, parseQuick, pickProject, projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask } from './board'
 
 const BOARD = serialize(parseBoard(JSON.stringify({
   tasks: [
@@ -146,6 +146,9 @@ test('each task belongs to a project: general unless it says, and the pane falls
   expect(updateTask(after, 'odd', { project: 'web-shop' }, '2026-11-29').filter(t => t.project === 'web-shop').length).toBe(3)
   expect(describeProjects(after, 'todo', 'web-shop').split('\n')).toEqual(['# web-shop', '', 'To do (2)', '- #2 FEAT About page', '- #4 FEAT Footer'])
   expect(describeProjects(after, 'todo').split('\n\n').filter(s => s.startsWith('# '))).toEqual(['# general', '# web-shop'])
+  expect(describeOthers(after, 'web-shop').split('\n').slice(1)).toEqual(['- general: 2 open, 0 done'])
+  expect(describeOthers(updateTask(after, 'about', { status: 'done' }, '2026-11-29')).split('\n').slice(1)).toEqual(['- general: 2 open, 0 done', '- web-shop: 1 open, 1 done'])
+  expect(describeOthers(after.filter(t => t.project === 'web-shop'), 'web-shop')).toBe('')
 })
 
 test('the board text has open tasks in full, and done ones by title: the last five, or all when asked', () => {

@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BoardDeleted, BoardFilter, BoardKind, BoardLevel, BoardStatus, BoardTask } from '../types'
 import {
-  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeProjects, describeTask,
+  KIND_TAG, KINDS, LEVELS, STATUS_NAME, STATUSES, TITLE_MAX, addTask, asLevel, asProject, bar, counts, dayOf, describeOthers, describeProjects, describeTask,
   diffEffects, findTask, fmtDay, homeProject, inProject, isTooLong, labels, lane, nextUp, oneLine, parseQuick, pickProject,
   projects, readBoard, resolvePath, restoreTask, serialize, trash, undoable, updateTask,
 } from './board'
@@ -67,11 +67,12 @@ const rules = (home: string | null) => ({
 const TOOLS = [
   {
     name: 'board',
-    description: 'Reads the task board, project by project (each folder in the projects folder that has tasks): To do, Doing, Waiting and Done, each task with its number (#12). Numbers are unique across projects. Done tasks come without their notes, and only the last few of each project unless you ask for status "done"; with id you get one task and its note. Read it before suggesting what to work on next.',
+    description: 'Reads the task board of this session\'s project, and counts the tasks of the others (each folder in the projects folder that has tasks is a project): To do, Doing, Waiting and Done, each task with its number (#12). Numbers are unique across projects. Done tasks come without their notes, and only the last few unless you ask for status "done"; with id you get one task and its note. Read it before suggesting what to work on next.',
     inputSchema: {
       type: 'object',
       properties: {
-        project: { type: 'string', description: 'Only this project, e.g. web-shop; every project when left out' },
+        project: { type: 'string', description: 'This project instead, e.g. web-shop. Left out: the project of the folder the session started in' },
+        all: { type: 'boolean', description: 'true: every project in full. Long: only when the user asks about all projects' },
         status: { type: 'string', enum: [...STATUSES], description: 'Only this lane' },
         id: { type: 'string', description: 'Only this task, by its number, with its note, e.g. 12' },
       },
@@ -448,7 +449,10 @@ export const register: Register = on => {
     if (str(e.project) !== undefined && !(project && projects(tasks).includes(project))) {
       return { result: `No project ${str(e.project)} on the board. Projects: ${projects(tasks).join(', ')}.` }
     }
-    return { result: describeProjects(tasks, asStatus(e.status), project) }
+    const status = asStatus(e.status)
+    if (project || e.all === true) return { result: describeProjects(tasks, status, project) }
+    const home = (await read($, homeAtom)) ?? undefined
+    return { result: [home && describeProjects(tasks, status, home), describeOthers(tasks, home)].filter(Boolean).join('\n\n') || 'The board has no tasks yet.' }
   }).catch(() => ({ deny: cannot('read') }))
 
   on('tool.call', { tool: 'mcp__robots__task_add' }, async ($, e) => {

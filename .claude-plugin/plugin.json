@@ -1,6 +1,6 @@
 {
   "name": "robots",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "license": "MIT",
   "description": "Your running Claude Code sessions as robots beside the chat, with a task board: give a robot a to-do, run a queue, review a project, and see what waits for you. For Windows and macOS",
   "types": "./types/index.d.ts"
